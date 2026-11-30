@@ -165,9 +165,14 @@ def save_line(db, data):
     if order["status"] != "Completed":
         raise ValueError(f"{order['number']} is not delivered yet.")
     optional = lambda key, low, high: number(data, key, None, low, high) if data.get(key) not in (None, "") else None
-    values = {"bill_weight_kg": optional("weight_kg", 1, 60000), "bill_km": optional("km", 0, 15000),
-              "bill_material": text(data, "material", False, 120) if "material" in data else None,
-              "bill_rate": optional("rate", 0, 100000), "bill_amount": optional("amount", 0, 1000000)}
+    fields = {"bill_weight_kg": ("weight_kg", lambda: optional("weight_kg", 1, 60000)),
+              "bill_km": ("km", lambda: optional("km", 0, 15000)),
+              "bill_material": ("material", lambda: text(data, "material", False, 120)),
+              "bill_rate": ("rate", lambda: optional("rate", 0, 100000)),
+              "bill_amount": ("amount", lambda: optional("amount", 0, 1000000))}
+    values = {column: read() for column, (key, read) in fields.items() if key in data}
+    if not values:
+        raise ValueError("Nothing to save.")
     db.execute("UPDATE orders SET " + ",".join(f"{key}=?" for key in values) + " WHERE id=?", (*values.values(), order["id"]))
     line = _lines(db, "o.id=?", (order["id"],))[0]
     return {"line": line, "message": f"{order['number']} saved."}

@@ -104,7 +104,8 @@ def _parts(db, month_end):
                            "truck_id": truck_id, "start": start, "end": end, "status": order["status"],
                            "from": line["from"] if line else "", "to": line["to"] if line else "", "km": round(km, 1),
                            "share": round(share, 4), "amount": round(amount, 2) if amount is not None else None,
-                           "estimated": estimated})
+                           "estimated": estimated, "basis": line["basis"] if line else "",
+                           "weight_kg": line["weight_kg"] if line else None, "invoiced": bool(line and line["invoice_id"])})
     return result
 
 
@@ -137,7 +138,7 @@ def month_state(db, data):
             continue
         pct = draft["pct"] if draft else default
         line = {**{k: part[k] for k in ("order_id", "number", "first", "from", "to", "km", "share", "amount", "status",
-                                        "estimated")},
+                                        "estimated", "basis", "weight_kg", "invoiced")},
                 "plate": plates.get(part["truck_id"], ""), "start": stamp(part["start"]), "end": stamp(part["end"]),
                 "paid_pct": paid, "pending_pct": pending, "default_pct": default, "pct": pct, "chosen": bool(draft),
                 "counted": round(part["amount"] * pct / 100, 2) if part["amount"] is not None else None}

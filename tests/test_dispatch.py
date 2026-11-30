@@ -494,7 +494,9 @@ class DispatchTests(unittest.TestCase):
                 pay.close_month(db,{"month":"2030-01","driver_id":self.driver})
             for seq in (1,2):
                 app.set_stop_status(db,{"order_id":order,"seq":seq,"done_at":"2030-01-07T08:00" if seq==1 else "2030-01-07T15:00"})
-            billing.save_line(db,{"order_id":order,"weight_kg":26000})
+            billing.save_line(db,{"order_id":order,"km":610,"material":"Chatarra"})
+            billing.save_line(db,{"order_id":order,"weight_kg":26000})  # typed in Driver pay: the km stay
+            self.assertEqual(billing._lines(db,"o.id=?",(order,))[0]["km"],610)
             group = pay.month_state(db,{"month":"2030-01"})["drivers"][0]
             self.assertEqual([(l["amount"],l["estimated"]) for l in group["lines"]],[(1300.0,False),(700.0,False)])
             pay.close_month(db,{"month":"2030-01","driver_id":self.driver})
