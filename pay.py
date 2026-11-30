@@ -16,6 +16,7 @@ import billing
 from common import item, text
 from orders import tractor_segments
 from planner import UTC, ZONE, number, parse_time, stamp
+from tariffs import MIN_BILLED_KG
 
 PAY_TYPES = {"employee": ("Company driver", 16.0, 0.0), "autonomo_int": ("Autónomo internacional", 16.0, 0.0),
              "autonomo_local": ("Autónomo local", 8.0, 1000.0)}
@@ -95,10 +96,15 @@ def _parts(db, month_end):
                 continue
             share = km / total_km if len(parts) > 1 and total_km else 1 / len(parts)
             amount = line["amount"] * share if line and line["amount"] is not None else None
+            # A price per tonne without the weight yet: an estimate on the minimum billed weight (24 t).
+            estimated = False
+            if amount is None and line and line["rate"] is not None and line["basis"] in ("loading_t", "unloading_t"):
+                amount, estimated = MIN_BILLED_KG / 1000 * line["rate"] * share, True
             result.append({"order_id": order_id, "number": order["number"], "first": first, "driver_id": driver_id,
                            "truck_id": truck_id, "start": start, "end": end, "status": order["status"],
                            "from": line["from"] if line else "", "to": line["to"] if line else "", "km": round(km, 1),
-                           "share": round(share, 4), "amount": round(amount, 2) if amount is not None else None})
+                           "share": round(share, 4), "amount": round(amount, 2) if amount is not None else None,
+                           "estimated": estimated})
     return result
 
 
@@ -130,7 +136,8 @@ def month_state(db, data):
         if default <= 0 and not draft and part["start"] < month_start:
             continue
         pct = draft["pct"] if draft else default
-        line = {**{k: part[k] for k in ("order_id", "number", "first", "from", "to", "km", "share", "amount", "status")},
+        line = {**{k: part[k] for k in ("order_id", "number", "first", "from", "to", "km", "share", "amount", "status",
+                                        "estimated")},
                 "plate": plates.get(part["truck_id"], ""), "start": stamp(part["start"]), "end": stamp(part["end"]),
                 "paid_pct": paid, "pending_pct": pending, "default_pct": default, "pct": pct, "chosen": bool(draft),
                 "counted": round(part["amount"] * pct / 100, 2) if part["amount"] is not None else None}
@@ -141,6 +148,7 @@ def month_state(db, data):
         group["lines"].sort(key=lambda l: l["start"])
         group["counted"] = round(sum(l["counted"] or 0 for l in group["lines"]), 2)
         group["missing"] = [l["number"] for l in group["lines"] if l["amount"] is None and l["pct"] > 0]
+        group["estimated"] = [l["number"] for l in group["lines"] if l["estimated"] and l["pct"] > 0]
         group["pay"], group["deducted"] = pay_amount(group["pay_type"], group["pct"], group["monthly_fixed"], group["counted"])
     settlements = [dict(row) for row in db.execute(
         "SELECT id, driver_id, month, pay_type, pct, monthly_fixed, counted, deducted, pay, status, closed_at, closed_by, "
@@ -186,6 +194,8 @@ def close_month(db, data, user=""):
         raise ValueError(f"{driver['name']} has nothing pending in this month (or it is already closed).")
     if group["missing"]:
         raise ValueError(f"Enter the price of {', '.join(group['missing'])} in Billing first.")
+    if group["estimated"]:
+        raise ValueError(f"Enter the weight of {', '.join(group['estimated'])} in Billing first (now estimated at 24 t).")
     lines = [line for line in group["lines"] if line["pct"] > 0]
     printed = [{k: line[k] for k in ("number", "plate", "from", "to", "start", "end", "km", "amount", "pct", "counted")}
                for line in lines]

@@ -88,7 +88,8 @@ def line_amount(line):
         return round(line["amount_manual"], 2)
     rate, basis = line["rate"], line["basis"]
     if rate is None or not basis:
-        return None
+        # No rate: the total entered on the order, if any.
+        return round(line["price_eur"], 2) if line.get("price_eur") is not None else None
     if basis == "trip":
         return round(rate, 2)
     if basis in ("loading_t", "unloading_t"):

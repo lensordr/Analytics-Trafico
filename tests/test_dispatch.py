@@ -480,6 +480,25 @@ class DispatchTests(unittest.TestCase):
             name, pdf = billing.invoice_pdf(db,made["id"])
             self.assertTrue(b"INVOICE" in pdf and b"/Logo Do" in pdf and rb"Total \(Euro\)" in pdf and b"900,00" in pdf)
 
+    def test_driver_pay_estimates_24_t_until_the_weight_is_entered(self):
+        import billing, pay
+        with connect(self.database) as db:
+            order = app.create_order(db,self.manual_payload(pickup_at="2030-01-07T08:00",unloading_arrive_at="2030-01-07T15:00",
+                                                            client_id=self.a,rate_basis="loading_t",rate=50))
+            total = app.create_order(db,{**self.manual_payload(pickup_at="2030-01-08T08:00",unloading_arrive_at="2030-01-08T15:00",
+                                                               client_id=self.a),"price_eur":700})
+            self.assertEqual(billing._lines(db,"o.id=?",(total,))[0]["amount"],700.0)  # the order's total, without a rate
+            group = pay.month_state(db,{"month":"2030-01"})["drivers"][0]
+            self.assertEqual([(l["amount"],l["estimated"]) for l in group["lines"]],[(1200.0,True),(700.0,False)])
+            with self.assertRaisesRegex(ValueError,"Enter the weight"):
+                pay.close_month(db,{"month":"2030-01","driver_id":self.driver})
+            for seq in (1,2):
+                app.set_stop_status(db,{"order_id":order,"seq":seq,"done_at":"2030-01-07T08:00" if seq==1 else "2030-01-07T15:00"})
+            billing.save_line(db,{"order_id":order,"weight_kg":26000})
+            group = pay.month_state(db,{"month":"2030-01"})["drivers"][0]
+            self.assertEqual([(l["amount"],l["estimated"]) for l in group["lines"]],[(1300.0,False),(700.0,False)])
+            pay.close_month(db,{"month":"2030-01","driver_id":self.driver})
+
     def test_driver_pay_by_type_with_a_trip_split_over_two_months(self):
         import billing, pay
         with connect(self.database) as db:
