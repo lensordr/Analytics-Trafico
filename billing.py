@@ -132,7 +132,7 @@ def _lines(db, where, args=()):
         if o["id"] in relays:
             for part in tractor_km(o, order_stop_rows(db, o["id"]), json.loads(o["route_details"] or "{}")):
                 parts.append({"plate": plates.get(part["truck_id"], "—"), "driver": names.get(part["driver_id"], ""),
-                              "km": part["km"], "empty_km": part["empty_km"]})
+                              "km": part["km"]})
         day = parse_time(o["delivered_at"] or o["unloading_at"]).astimezone(ZONE).date()
         line = {"order_id": o["id"], "number": o["number"], "day": day.isoformat(), "month": day.isoformat()[:7],
                 "period": _period(day.isoformat()),

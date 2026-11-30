@@ -587,17 +587,6 @@ def assign_tractor(db, data):
         if earliest > parse_time(after[0]["planned_at"]):
             last = shift_stops(db, order, stops, after[0]["seq"], earliest)
             moved = f"; delivery now {parse_time(last['planned_at']).astimezone(ZONE):%d.%m %H:%M}"
-    # Empty km of the new tractor to reach the trailer (counted for that tractor, like the first one's empty km).
-    route = json.loads(order["route_details"] or "{}")
-    relay_empty = route.setdefault("relay_empty", {})
-    relay_empty.pop(str(stop["seq"]), None)
-    if truck:
-        location = item(db, "locations", stop["location_id"])
-        # Where the tractor is at the pickup (the parking place itself when it is the one that left the trailer).
-        empty = empty_leg(db, truck, pickup, location)
-        if empty:
-            relay_empty[str(stop["seq"])] = empty
-    db.execute("UPDATE orders SET route_details=? WHERE id=?", (json.dumps(route), order["id"]))
     place = item(db, "locations", stop["location_id"])["city"]
     if not truck:
         return {"message": f"No tractor chosen: the trailer waits in {place}."}
@@ -732,16 +721,12 @@ def park_after_stop(db, data):
 
 
 def tractor_km(order, stops, route=None):
-    """Loaded km of each tractor part (a trailer left for another tractor splits the order), plus the empty km of a
-    later tractor to reach the trailer when known: [{truck_id, driver_id, first, last, km, empty_km}]."""
-    route = route or {}
-    relay_empty = route.get("relay_empty") or {}
+    """Loaded km of each tractor part (a trailer left for another tractor splits the order); empty km are not
+    counted: [{truck_id, driver_id, first, last, km}]."""
     result = []
     for truck, driver, _, _, first, last in tractor_segments(order, stops):
         km = sum(s["leg_km"] or 0 for s in stops if first < s["seq"] <= last)
-        empty = (route.get("empty") or {}).get("km") if first == 1 else (relay_empty.get(str(first)) or {}).get("km")
-        result.append({"truck_id": truck, "driver_id": driver, "first": first, "last": last, "km": round(km, 1),
-                       "empty_km": empty})
+        result.append({"truck_id": truck, "driver_id": driver, "first": first, "last": last, "km": round(km, 1)})
     return result
 
 

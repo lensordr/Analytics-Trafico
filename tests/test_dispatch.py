@@ -910,7 +910,7 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual([p[0] for p in parts],[self.truck,self.truck])
             self.assertEqual(stamp(parts[1][2])[:16],stamp(parse_time("2030-01-09T08:00"))[:16])  # busy again from the pickup
             self.assertGreater(parse_time(stops[2]["planned_at"]),parse_time("2030-01-09T08:00"))
-            self.assertEqual(json.loads(o["route_details"])["relay_empty"]["2"]["km"],0)  # it left the trailer there itself
+            self.assertNotIn("relay_empty",json.loads(o["route_details"]))  # empty km are not counted
             self.assertEqual(app.item(db,"trailers",self.trailer)["parked_location_id"],base)  # still parked until taken
             # Confirming the delivery means it was picked up.
             app.set_stop_status(db,{"order_id":order,"seq":3,"done_at":"2030-01-09T18:00"})

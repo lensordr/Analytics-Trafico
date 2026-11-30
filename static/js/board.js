@@ -11,10 +11,9 @@ function orderParts(o){const stops=orderStops(o),parts=[];let cur={truck_id:o.tr
 const hasRelay=o=>orderStops(o).some(s=>s.kind==='Tractor change');
 const partStops=(o,p)=>orderStops(o).filter(s=>s.seq>=p.first&&s.seq<=p.last);
 // Tractor, driver and carrier of a part (the order's own for the first part).
-// Km of each tractor part: loaded km of its legs, plus the empty km to reach the load (first tractor) or the parked trailer.
-function partKm(o){const stops=orderStops(o),r=o.route_details||{};return orderParts(o).map(p=>({...p,km:stops.filter(s=>s.seq>p.first&&s.seq<=p.last).reduce((a,s)=>a+(Number(s.leg_km)||0),0),
-  empty:p.first===1?r.empty?.km??null:r.relay_empty?.[String(p.first)]?.km??null}));}
-function partKmHtml(o){if(!hasRelay(o))return '';return `<div class="part-km">${partKm(o).map(p=>{const v=partVehicle(o,p);return `<div><strong>${esc(v.plate)}</strong> <small>${esc(v.driver_name)}</small><span>${km(p.km)} loaded${p.empty!=null?` · ${km(p.empty)} empty`:''}</span></div>`;}).join('')}</div>`;}
+// Km of each tractor part: the loaded km of its legs (empty km are not counted).
+function partKm(o){const stops=orderStops(o),r=o.route_details||{};return orderParts(o).map(p=>({...p,km:stops.filter(s=>s.seq>p.first&&s.seq<=p.last).reduce((a,s)=>a+(Number(s.leg_km)||0),0)}));}
+function partKmHtml(o){if(!hasRelay(o))return '';return `<div class="part-km">${partKm(o).map(p=>{const v=partVehicle(o,p);return `<div><strong>${esc(v.plate)}</strong> <small>${esc(v.driver_name)}</small><span>${km(p.km)} loaded</span></div>`;}).join('')}</div>`;}
 function partVehicle(o,p){const t=state.trucks.find(x=>x.id===p.truck_id),d=state.drivers.find(x=>x.id===p.driver_id),own=p.first===1;
   return {plate:p.truck_id?(t?.plate||o.plate):'No tractor yet',driver_name:d?.name||(own?o.driver_name:'')||'Driver not set',carrier:d?.carrier||(own?o.carrier:'')};}
 // The part a stop belongs to: a tractor change belongs to the tractor that brings the trailer there.
