@@ -501,6 +501,8 @@ def initialize(target):
                                     ("invoices", "index_pct", "REAL NOT NULL DEFAULT 0"),
                                     ("invoices", "index_amount", "REAL NOT NULL DEFAULT 0"),
                                     ("locations", "invoice_by_loading", "INTEGER NOT NULL DEFAULT 0"),
+                                    ("locations", "vat_type", "TEXT"), ("invoices", "vat_type", "TEXT"),
+                                    ("invoices", "vat_note", "TEXT NOT NULL DEFAULT ''"),
                                     # A parked trailer: when the next tractor takes it (planned) and when it did.
                                     ("order_stops", "pickup_at", "TEXT"), ("order_stops", "picked_up_at", "TEXT"),
                                     ("locations", "index_pct", "REAL"),

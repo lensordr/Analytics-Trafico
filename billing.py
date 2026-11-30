@@ -21,8 +21,26 @@ from planner import UTC, ZONE, number, parse_time, stamp
 
 OWN_CONTACT = "655208089 · administracion@malcomtrans.com · www.malcomtrans.com"
 OWN_REGISTRY = "Inscrita en el Registro Mercantil de Barcelona, en el tomo 45.298, folio 192, hoja B-483323."
-# Default note of a 0% IVA invoice to a client in another EU country (the client accounts for the IVA).
-REVERSE_CHARGE = "Inversión del sujeto pasivo · Reverse charge (art. 196 Directiva 2006/112/CE)."
+# The IVA types of Malcom Trans: the % and the mention the invoice must carry. Chosen per client.
+VAT_TYPES = {
+    "es21": {"label": "IVA 21 % · transporte, cliente español", "pct": 21.0, "note": ""},
+    "es10": {"label": "IVA 10 % · transporte de chatarra / residuos, cliente español", "pct": 10.0,
+             "note": "Servicio de transporte de residuos – IVA 10 % según art. 91.Uno.2.6º Ley 37/1992."},
+    "eu0": {"label": "Sin IVA 0 % · cliente de la UE (NIF-IVA en VIES)", "pct": 0.0,
+            "note": "Operación no sujeta a IVA en España. Inversión del sujeto pasivo – Art. 196 Directiva 2006/112/CE "
+                    "(art. 69 Ley 37/1992)."},
+}
+REVERSE_CHARGE = VAT_TYPES["eu0"]["note"]
+
+
+def client_vat_type(client):
+    """The client's IVA type: the one chosen, else a guess (a NIF that starts with a country code other than ES, or a
+    country other than Spain → EU client without IVA; otherwise 21 %)."""
+    if client.get("vat_type") in VAT_TYPES:
+        return client["vat_type"], True
+    nif, country = (client.get("nif") or "").upper(), (client.get("country") or "").casefold()
+    foreign = (len(nif) > 2 and nif[:2].isalpha() and nif[:2] != "ES") or country not in ("", "spain", "españa", "espana", "es")
+    return ("eu0" if foreign else "es21"), False
 BASIS_LABEL = {"loading_t": "€/t cargada", "unloading_t": "€/t descargada", "trip": "€/viaje", "hour": "€/hora"}
 
 
@@ -116,6 +134,7 @@ def _lines(db, where, args=()):
     rows = db.execute(
         "SELECT o.*, f.city AS from_city, f.company AS from_company, d.city AS to_city, d.company AS to_company, "
         "c.company AS client_name, c.vat_pct AS client_vat_pct, c.index_pct AS client_index_pct, "
+        "c.vat_type AS client_vat_type, c.nif AS client_nif, c.country AS client_country, "
         "c.invoice_by_loading AS client_by_loading FROM orders o JOIN locations f ON f.id=o.loading_id JOIN locations d ON d.id=o.unloading_id "
         f"LEFT JOIN locations c ON c.id=o.client_id WHERE {where} ORDER BY o.delivered_at, o.id", args).fetchall()
     materials = {}
@@ -137,6 +156,8 @@ def _lines(db, where, args=()):
         line = {"order_id": o["id"], "number": o["number"], "day": day.isoformat(), "month": day.isoformat()[:7],
                 "period": _period(day.isoformat()),
                 "client_id": o["client_id"], "client": o["client_name"] or "", "client_vat_pct": o["client_vat_pct"],
+                "client_vat": client_vat_type({"vat_type": o["client_vat_type"], "nif": o["client_nif"],
+                                               "country": o["client_country"]}),
                 "client_index_pct": o["client_index_pct"], "by_loading": bool(o["client_by_loading"]),
                 "loading_id": o["loading_id"], "truck_id": o["truck_id"], "plate": o["plate"],
                 "carrier": o["carrier"], "from": f"{o['from_company']} ({o['from_city']})", "to": f"{o['to_company']} ({o['to_city']})",
@@ -165,6 +186,7 @@ def billing_state(db, data=None):
                                         "period": line["period"], "period_label": period_label(line["period"]),
                                         "month": line["month"], "issuer_id": issuer["id"],
                                         "client_vat_pct": line["client_vat_pct"],
+                                        "vat_type": line["client_vat"][0], "vat_type_set": line["client_vat"][1],
                                         "client_index_pct": line["client_index_pct"], "by_loading": line["by_loading"],
                                         "loading": line["from"] if line["by_loading"] else "", "lines": []})
         group["lines"].append(line)
@@ -177,13 +199,19 @@ def billing_state(db, data=None):
                 for row in db.execute("SELECT * FROM invoices ORDER BY issue_date DESC, id DESC LIMIT 500")]
     for invoice in invoices:
         invoice["period_label"] = period_label(invoice["period"]) if invoice.get("period") else ""
-    return {"issuers": all_issuers, "pending": sorted(groups.values(), key=lambda g: (g["period"], g["client"].casefold(), g["issuer_id"], g["loading"])),
+    return {"vat_types": VAT_TYPES, "issuers": all_issuers, "pending": sorted(groups.values(), key=lambda g: (g["period"], g["client"].casefold(), g["issuer_id"], g["loading"])),
             "invoices": invoices}
 
 
 def set_client_billing(db, data):
     """A client's invoicing choice: one invoice per loading point (e.g. a client with several sites) or all together."""
     client = item(db, "locations", data.get("client_id"))
+    if "vat_type" in data:
+        if data["vat_type"] not in VAT_TYPES:
+            raise ValueError("Choose the IVA type.")
+        db.execute("UPDATE locations SET vat_type=?, vat_pct=? WHERE id=?",
+                   (data["vat_type"], VAT_TYPES[data["vat_type"]]["pct"], client["id"]))
+        return {"message": f"{client['company']}: {VAT_TYPES[data['vat_type']]['label']}."}
     split = 1 if data.get("invoice_by_loading") in (True, 1, "1", "true", "on") else 0
     db.execute("UPDATE locations SET invoice_by_loading=? WHERE id=?", (split, client["id"]))
     return {"message": f"{client['company']}: " + ("one invoice per loading point." if split else "one invoice for all loading points.")}
@@ -260,7 +288,14 @@ def create_invoice(db, data, user=""):
             raise ValueError("Payment date: use the format YYYY-MM-DD.") from None
         if due_day < issue_day:
             raise ValueError("The payment date cannot be before the invoice date.")
-    iva_pct = number(data, "iva_pct", client.get("vat_pct") if client.get("vat_pct") is not None else issuer["iva_pct"], 0, 30)
+    if data.get("vat_type") not in (None, "") or "iva_pct" not in data:
+        vat_type = data.get("vat_type") or client_vat_type(client)[0]
+        if vat_type not in VAT_TYPES:
+            raise ValueError("Choose the IVA type.")
+        iva_pct, vat_note = VAT_TYPES[vat_type]["pct"], VAT_TYPES[vat_type]["note"]
+    else:  # a % given by hand (older screens): no type, no mention
+        vat_type, vat_note = None, ""
+        iva_pct = number(data, "iva_pct", issuer["iva_pct"], 0, 30)
     irpf_pct = number(data, "irpf_pct", issuer["irpf_pct"], 0, 30)
     index_pct = number(data, "index_pct", client.get("index_pct") or 0, -50, 100)
     year = issue_day[:4]
@@ -282,14 +317,15 @@ def create_invoice(db, data, user=""):
     cursor = db.execute(
         "INSERT INTO invoices (issuer_id, series, year, seq, number, issue_date, month, client_id, client, truck_id, plate, "
         "base, iva_pct, iva, irpf_pct, irpf, total, notes, lines, issuer_data, client_data, status, created_at, created_by, due_date, "
-        "period, index_pct, index_amount) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Issued',?,?,?,?,?,?)",
+        "period, index_pct, index_amount, vat_type, vat_note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Issued',?,?,?,?,?,?,?,?)",
         (issuer["id"], issuer["series"], year, seq, invoice_number, issue_day, month, client_id, client["company"], truck_id,
          ", ".join(plates), base, iva_pct, iva, irpf_pct, irpf, total, text(data, "notes", False, 500), json.dumps(printed),
          json.dumps(issuer_data), json.dumps(client_data), stamp(datetime.now(UTC)), user, due_day, period,
-         index_pct, index_amount))
+         index_pct, index_amount, vat_type, vat_note))
     invoice_id = cursor.lastrowid
     # The client's next invoice offers the same IVA (e.g. 0% for a client in another EU country).
-    db.execute("UPDATE locations SET vat_pct=?, index_pct=? WHERE id=?", (iva_pct, index_pct, client_id))
+    db.execute("UPDATE locations SET vat_pct=?, index_pct=?, vat_type=COALESCE(?, vat_type) WHERE id=?",
+               (iva_pct, index_pct, vat_type, client_id))
     db.execute(f"UPDATE orders SET invoice_id=? WHERE id IN ({','.join('?' * len(ids))})", (invoice_id, *ids))
     return {"id": invoice_id, "number": invoice_number,
             "message": f"Invoice {invoice_number} made: {len(ids)} trip{'s' if len(ids) > 1 else ''}, total {total:.2f} €."}
@@ -488,7 +524,9 @@ def invoice_pdf(db, invoice_id):
         by = issuer["on_behalf_by"]
         notes.append(f"Factura expedida por {by['name']} (NIF {by['nif']}) en nombre y por cuenta de {issuer['name']} "
                      f"(NIF {issuer['nif']}).")
-    if inv.get("notes"):
+    if inv.get("vat_note"):
+        notes.append(inv["vat_note"])
+    if inv.get("notes") and inv["notes"] != inv.get("vat_note"):
         notes.append(inv["notes"])
     note_rows = [part for note in notes for part in _wrap_width(note, b"F1", 7.5, R - L)][:4]
     # Totals and payment sit at the bottom of the last page, as on the template.

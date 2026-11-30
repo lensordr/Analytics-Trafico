@@ -497,6 +497,35 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual([(g["period_label"],g["plates"],len(g["lines"])) for g in groups],
                              [("1–15 ene 2030",["TEST-001","TEST-002"],2),("16–31 ene 2030",["TEST-001"],1)])
 
+    def test_iva_type_per_client_with_its_legal_mention(self):
+        import billing
+        with connect(self.database) as db:
+            db.execute("UPDATE locations SET nif='B12345678', address='Calle 1' WHERE id=?",(self.a,))
+            db.execute("UPDATE locations SET nif='NL123456789B01', address='Weg 1' WHERE id=?",(self.b,))
+            own = billing.issuers(db)[0]
+            billing.save_issuer(db,{**own,"name":"Malcom","nif":"B9","address":"Calle 1","city":"Castellgalí"})
+            self.assertEqual(billing.client_vat_type(app.item(db,"locations",self.a)),("es21",False))
+            self.assertEqual(billing.client_vat_type(app.item(db,"locations",self.b)),("eu0",False))  # Dutch NIF
+            ids = []
+            for day in ("07","08"):
+                order = app.create_order(db,self.manual_payload(pickup_at=f"2030-01-{day}T08:00",unloading_arrive_at=f"2030-01-{day}T15:00",
+                                                                client_id=self.a,rate_basis="trip",rate=1000))
+                for seq in (1,2):
+                    app.set_stop_status(db,{"order_id":order,"seq":seq,"done_at":f"2030-01-{day}T{'08' if seq==1 else '15'}:00"})
+                billing.save_line(db,{"order_id":order,"weight_kg":24000})
+                ids.append(order)
+            # Scrap transport for a Spanish client: 10 % with its mention, kept on the client.
+            billing.set_client_billing(db,{"client_id":self.a,"vat_type":"es10"})
+            group = billing.billing_state(db)["pending"][0]
+            self.assertEqual((group["vat_type"],group["vat_type_set"]),("es10",True))
+            made = billing.create_invoice(db,{"order_ids":ids})
+            invoice = db.execute("SELECT * FROM invoices WHERE id=?",(made["id"],)).fetchone()
+            self.assertEqual((invoice["iva_pct"],invoice["iva"],invoice["vat_type"]),(10.0,200.0,"es10"))
+            self.assertIn("91.Uno.2.6",invoice["vat_note"])
+            self.assertIn(b"Ley 37/1992",billing.invoice_pdf(db,made["id"])[1])
+            with self.assertRaisesRegex(ValueError,"IVA type"):
+                billing.set_client_billing(db,{"client_id":self.a,"vat_type":"xx"})
+
     def test_client_invoiced_per_loading_point_with_indexation(self):
         import billing
         with connect(self.database) as db:
