@@ -19,13 +19,14 @@ function refreshUnloadingPicker(form){const wrapper=form.querySelector('[data-se
 const companyName=id=>getLocation(id)?.company||'Unknown';
 
 // ---------------------------------------------------------------- Price of an order (same rules as tariffs.order_amount)
-// Per-tonne prices are billed on at least MIN_BILLED_T (same rule as tariffs.MIN_BILLED_KG).
+// Per-tonne prices are billed on the real weight; while it is unknown, on MIN_BILLED_T as an estimate
+// (same rule as tariffs.MIN_BILLED_KG).
 const MIN_BILLED_T=24;
 function billedKg(basis,loads,unloads,finalUnload){const loaded=loads.reduce((sum,w)=>sum+(Number(w)||0),0);if(basis==='loading_t')return loaded;
   let unloaded=unloads.reduce((sum,w)=>sum+(Number(w)||0),0);unloaded+=Number(finalUnload)||Math.max(loaded-unloaded,0);return unloaded;}
 function priceFromWeights(basis,rate,loads,unloads,finalUnload){if(rate==null||rate===''||!basis)return null;rate=Number(rate);if(basis==='trip')return rate;if(basis==='hour')return null;
-  return Math.round(Math.max(billedKg(basis,loads,unloads,finalUnload),MIN_BILLED_T*1000)/1000*rate*100)/100;}
-const minimumNote=(basis,kg)=>['loading_t','unloading_t'].includes(basis)&&kg<MIN_BILLED_T*1000?` · billed on the ${MIN_BILLED_T} t minimum`:'';
+  return Math.round((billedKg(basis,loads,unloads,finalUnload)||MIN_BILLED_T*1000)/1000*rate*100)/100;}
+const minimumNote=(basis,kg)=>['loading_t','unloading_t'].includes(basis)&&!kg?` · estimated on ${MIN_BILLED_T} t until the weight is known`:'';
 function orderBilledKg(o){const stops=orderStops(o),unloads=stops.filter(s=>s.kind==='Unloading');return billedKg(o.rate_basis,stops.filter(s=>s.kind==='Loading').map(s=>s.weight_kg),unloads.slice(0,-1).map(s=>s.weight_kg),unloads.at(-1)?.weight_kg);}
 function orderAmount(o){if(o.price_eur!=null)return o.price_eur;const stops=orderStops(o),unloads=stops.filter(s=>s.kind==='Unloading');
   return priceFromWeights(o.rate_basis,o.rate,stops.filter(s=>s.kind==='Loading').map(s=>s.weight_kg),unloads.slice(0,-1).map(s=>s.weight_kg),unloads.at(-1)?.weight_kg);}

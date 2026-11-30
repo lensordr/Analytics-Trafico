@@ -145,7 +145,11 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(order_amount(order, stops), 138.72)
         self.assertEqual(order["reference"], "FER-GRA-01")  # the route's reference code, when the order form has none
         stops[-1]["weight_kg"] = 23500
-        self.assertEqual(order_amount({**order, "rate_basis": "unloading_t"}, stops), 138.72)  # billed on the 24 t minimum
+        self.assertEqual(order_amount({**order, "rate_basis": "unloading_t"}, stops), 135.83)  # billed on the real weight
+        stops[-1]["weight_kg"] = None
+        stops[0]["weight_kg"] = None
+        self.assertEqual(order_amount(order, stops), 138.72)  # no weight yet: estimated on 24 t
+        stops[0]["weight_kg"] = 24000
         stops[-1]["weight_kg"] = 25000
         self.assertEqual(order_amount({**order, "rate_basis": "unloading_t"}, stops), 144.5)
         self.assertEqual(order_amount({**order}, [{**stop, "weight_kg": None} for stop in stops]), 138.72)  # no weight yet: the minimum
@@ -571,7 +575,7 @@ class DispatchTests(unittest.TestCase):
             # The weight is typed by hand; the price follows the rate (at least 24 t), or a total typed by hand.
             line = billing.save_line(db,{"order_id":ids[0],"weight_kg":26000,"km":610,"material":"Chatarra"})["line"]
             self.assertEqual((line["amount"],line["km"],line["material"]),(520.0,610,"Chatarra"))
-            self.assertEqual(billing.save_line(db,{"order_id":ids[1],"weight_kg":12000})["line"]["amount"],480.0)
+            self.assertEqual(billing.save_line(db,{"order_id":ids[1],"weight_kg":12000})["line"]["amount"],240.0)  # the real weight
             self.assertEqual(billing.save_line(db,{"order_id":ids[1],"weight_kg":12000,"amount":450})["line"]["amount"],450.0)
             with self.assertRaisesRegex(ValueError,"one client and one half month"):
                 billing.save_line(db,{"order_id":ids[2],"weight_kg":24000})

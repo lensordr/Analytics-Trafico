@@ -1,8 +1,8 @@
 """Client tariffs (price per route) and the price of an order.
 
 A tariff says what a client pays for a route from one saved location to another:
-  loading_t   € per tonne of the weight loaded   (billed on at least MIN_BILLED_KG)
-  unloading_t € per tonne of the weight unloaded (billed on at least MIN_BILLED_KG)
+  loading_t   € per tonne of the weight loaded   (the real weight; MIN_BILLED_KG as an estimate while it is unknown)
+  unloading_t € per tonne of the weight unloaded (the same)
   trip        fixed € per trip
   hour        € per hour (the total is entered on the order)
 Orders keep a copy of the basis and rate, so later tariff changes never alter past orders.
@@ -13,7 +13,7 @@ from common import identity, item, text
 from planner import number
 
 BASES = ("loading_t", "unloading_t", "trip", "hour")
-MIN_BILLED_KG = 24000  # per-tonne prices are billed on 24 t even when less is loaded
+MIN_BILLED_KG = 24000  # usual load: the estimate of a per-tonne price while the weight is not known yet
 
 
 def chosen(db, table, value):
@@ -99,11 +99,11 @@ def order_amount(order, stops):
         return round(rate, 2)
     loaded = sum(stop["weight_kg"] or 0 for stop in stops if stop["kind"] == "Loading")
     if basis == "loading_t":
-        return round(max(loaded, MIN_BILLED_KG) / 1000 * rate, 2)
+        return round((loaded or MIN_BILLED_KG) / 1000 * rate, 2)
     if basis == "unloading_t":
         unloads = [stop for stop in stops if stop["kind"] == "Unloading"]
         unloaded = sum(stop["weight_kg"] or 0 for stop in unloads[:-1])
         # Final unloading without a weight = everything still on the truck.
         unloaded += unloads[-1]["weight_kg"] if unloads and unloads[-1]["weight_kg"] else max(loaded - unloaded, 0)
-        return round(max(unloaded, MIN_BILLED_KG) / 1000 * rate, 2)
+        return round((unloaded or MIN_BILLED_KG) / 1000 * rate, 2)
     return None

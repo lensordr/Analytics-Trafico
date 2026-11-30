@@ -18,7 +18,6 @@ from common import item, text
 from orders import order_stop_rows, tractor_km
 from deca import settings as company_settings, _pdf_text, _wrap
 from planner import UTC, ZONE, number, parse_time, stamp
-from tariffs import MIN_BILLED_KG
 
 OWN_CONTACT = "655208089 · administracion@malcomtrans.com · www.malcomtrans.com"
 OWN_REGISTRY = "Inscrita en el Registro Mercantil de Barcelona, en el tomo 45.298, folio 192, hoja B-483323."
@@ -97,7 +96,7 @@ def period_label(period):
 
 
 def line_amount(line):
-    """Total of one trip: a total typed by hand, else the rate on the weight (at least 24 t) or per trip."""
+    """Total of one trip: a total typed by hand, else the rate on the real weight or per trip."""
     if line["amount_manual"] is not None:
         return round(line["amount_manual"], 2)
     rate, basis = line["rate"], line["basis"]
@@ -109,7 +108,7 @@ def line_amount(line):
     if basis in ("loading_t", "unloading_t"):
         if not line["weight_kg"]:
             return None
-        return round(max(line["weight_kg"], MIN_BILLED_KG) / 1000 * rate, 2)
+        return round(line["weight_kg"] / 1000 * rate, 2)
     return line["price_eur"]  # per hour: the total entered on the order
 
 
@@ -356,7 +355,7 @@ def _money_text(value):
 def _quantity(line):
     """Quantity and unit price of a trip line: billed tonnes × €/t, else 1 trip × its total."""
     if line.get("amount_manual") is None and line.get("basis") in ("loading_t", "unloading_t") and line.get("weight_kg"):
-        return f"{_num(max(line['weight_kg'], MIN_BILLED_KG) / 1000, 3)} t", line["rate"]
+        return f"{_num(line['weight_kg'] / 1000, 3)} t", line["rate"]
     return "1", line["amount"]
 
 
