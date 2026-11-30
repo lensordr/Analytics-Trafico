@@ -480,6 +480,19 @@ class DispatchTests(unittest.TestCase):
             name, pdf = billing.invoice_pdf(db,made["id"])
             self.assertTrue(b"INVOICE" in pdf and b"/Logo Do" in pdf and rb"Total \(Euro\)" in pdf and b"900,00" in pdf)
 
+    def test_pending_groups_one_invoice_per_client_and_half_month(self):
+        import billing
+        with connect(self.database) as db:
+            other = app.save_master(db,"trucks",{"plate":"TEST-002","trailer":"","driver_id":self.driver,"operation":"International"})
+            for truck,day in ((self.truck,"07"),(other,"15"),(self.truck,"16")):
+                order = app.create_order(db,{**self.manual_payload(pickup_at=f"2030-01-{day}T08:00",unloading_arrive_at=f"2030-01-{day}T15:00",
+                                                                    client_id=self.a,rate_basis="trip",rate=500),"truck_id":truck,"trailer":""})
+                for seq in (1,2):
+                    app.set_stop_status(db,{"order_id":order,"seq":seq,"done_at":f"2030-01-{day}T{'08' if seq==1 else '15'}:00"})
+            groups = billing.billing_state(db)["pending"]
+            self.assertEqual([(g["period_label"],g["plates"],len(g["lines"])) for g in groups],
+                             [("1–15 ene 2030",["TEST-001","TEST-002"],2),("16–31 ene 2030",["TEST-001"],1)])
+
     def test_driver_pay_estimates_24_t_until_the_weight_is_entered(self):
         import billing, pay
         with connect(self.database) as db:
@@ -560,7 +573,7 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual((line["amount"],line["km"],line["material"]),(520.0,610,"Chatarra"))
             self.assertEqual(billing.save_line(db,{"order_id":ids[1],"weight_kg":12000})["line"]["amount"],480.0)
             self.assertEqual(billing.save_line(db,{"order_id":ids[1],"weight_kg":12000,"amount":450})["line"]["amount"],450.0)
-            with self.assertRaisesRegex(ValueError,"one client, one tractor and one month"):
+            with self.assertRaisesRegex(ValueError,"one client and one half month"):
                 billing.save_line(db,{"order_id":ids[2],"weight_kg":24000})
                 billing.create_invoice(db,{"order_ids":ids})
             # MalcomTrans issues; it needs its NIF first.

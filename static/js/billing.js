@@ -1,5 +1,5 @@
 'use strict';
-// Billing: delivered trips waiting for an invoice (Pending), grouped by client + tractor + month, with the weight
+// Billing: delivered trips waiting for an invoice (Pending), grouped by client + half month (1–15, 16–end), with the weight
 // typed by hand and the price from the order's rate; the invoices made (Done); who issues them (Issuers).
 let billingData=null,billingError='',billingTab='pending',billingMonth='',billingQuery='';
 const BILL_BASIS={loading_t:'€/t loaded',unloading_t:'€/t unloaded',trip:'€/trip',hour:'€/hour'};
@@ -8,27 +8,27 @@ function updateBillingCount(){const el=$('#nav-billing');if(!el||!state)return;c
 async function loadBilling(){billingError='';try{billingData=await api('/api/billing',{});}catch(error){billingError=error.message;}if(view==='billing')render();}
 const monthLabel=m=>m?new Date(m+'-15T12:00:00Z').toLocaleDateString('en-GB',{month:'long',year:'numeric',timeZone:'UTC'}):'';
 const issuerOf=id=>billingData?.issuers.find(i=>i.id===id);
-function billingView(){const head=heading('Billing','Delivered trips are Pending until their invoice is made, then Done. One invoice per client, tractor and month.');
+function billingView(){const head=heading('Billing','Delivered trips are Pending until their invoice is made, then Done. One invoice per client every half month (1–15, 16–end).');
   if(billingError)return head+`<div class="form-error">${esc(billingError)}</div>`;if(!billingData)return head+'<section class="panel loading">Loading billing…</section>';
   const pending=billingData.pending,trips=pending.reduce((n,g)=>n+g.lines.length,0),live=billingData.invoices.filter(i=>i.status!=='Cancelled');
   const tab=(k,label,n)=>`<button type="button" class="${billingTab===k?'selected':''}" data-bill="tab" data-tab="${k}">${label}${n!=null?` <b>${n}</b>`:''}</button>`;
   return head+`<div class="view-toggle bill-tabs">${tab('pending','⏳ Pending',trips)}${tab('done','✓ Done · invoices',live.length)}${tab('pay','💶 Driver pay')}${tab('issuers','🏷 Issuers',billingData.issuers.length)}</div>`
     +(billingTab==='done'?invoicesPanel():billingTab==='issuers'?issuersPanel():billingTab==='pay'?payPanel():pendingPanel());}
 function pendingPanel(){const months=[...new Set(billingData.pending.map(g=>g.month))].sort().reverse(),q=billingQuery.trim().toLowerCase();
-  const shown=billingData.pending.filter(g=>(!billingMonth||g.month===billingMonth)&&(!q||`${g.client} ${g.plate}`.toLowerCase().includes(q)));
+  const shown=billingData.pending.filter(g=>(!billingMonth||g.month===billingMonth)&&(!q||`${g.client} ${g.plates.join(' ')}`.toLowerCase().includes(q)));
   return `<section class="panel bill-filters"><div class="field"><label for="bill-month">Month</label><select id="bill-month" data-bill-filter="month"><option value="">All months</option>${months.map(m=>`<option value="${m}" ${m===billingMonth?'selected':''}>${monthLabel(m)}</option>`).join('')}</select></div>
   <div class="field wide"><label for="bill-q">Client or tractor</label><input id="bill-q" data-bill-filter="q" type="search" value="${esc(billingQuery)}" placeholder="Search…" autocomplete="off"></div></section>
   ${shown.map(groupCard).join('')||`<section class="panel padded"><p class="subtitle">${billingData.pending.length?'Nothing in this filter.':'No delivered trips waiting for an invoice.'}</p></section>`}`;}
 function groupCard(g){const issuer=issuerOf(g.issuer_id),need=!g.client_id?'Choose the client on the orders first.':g.lines.some(l=>l.missing.length)?'Enter the weight (and the price where missing) of every trip.':'';
-  return `<section class="panel bill-group" data-group="${esc(g.key)}"><div class="bill-group-head"><div><h3>${esc(g.client||'No client')} · <span class="plate">${esc(g.plate)}</span> · ${monthLabel(g.month)}</h3>
-  <small>${g.lines.length} trip${g.lines.length>1?'s':''} · issued by ${esc(issuer?.name||'?')}${issuer&&!issuer.own?' (on its behalf)':''}</small></div>
+  return `<section class="panel bill-group" data-group="${esc(g.key)}"><div class="bill-group-head"><div><h3>${esc(g.client||'No client')} · ${esc(g.period_label)}</h3>
+  <small>${g.lines.length} trip${g.lines.length>1?'s':''} · <span class="plate">${esc(g.plates.join(', '))}</span> · issued by ${esc(issuer?.name||'?')}${issuer&&!issuer.own?' (on its behalf)':''}</small></div>
   <div class="bill-group-total"><strong data-group-base>${euro(g.base)}</strong><small>before taxes</small></div>
   <button class="btn primary" data-bill="invoice" data-key="${esc(g.key)}" ${g.ready?'':'disabled'} title="${esc(need||'Make the invoice of these trips')}">Create invoice</button></div>
   ${need?`<p class="bill-need">${esc(need)}</p>`:''}
   <div class="table-wrap"><table class="bill-table"><thead><tr><th>Date</th><th>Trip</th><th>Material</th><th class="num">Km</th><th class="num">Weight kg</th><th class="num">Rate</th><th class="num">Total €</th></tr></thead>
   <tbody>${g.lines.map(billLine).join('')}</tbody></table></div></section>`;}
 function billLine(l){const input=(f,value,attrs='')=>`<input data-bill-field="${f}" value="${value==null?'':esc(value)}" ${attrs}>`;
-  return `<tr data-line="${l.order_id}" class="${l.missing.length?'missing':''}"><td>${formatDay(l.day)}</td>
+  return `<tr data-line="${l.order_id}" class="${l.missing.length?'missing':''}"><td>${formatDay(l.day)}<small class="plate">${esc(l.plate)}</small></td>
   <td><button class="link-button" data-action="order-detail" data-id="${l.order_id}">${esc(l.number)}</button><small>${esc(l.from)} → ${esc(l.to)}</small>${l.reference?`<small>Ref. ${esc(l.reference)}</small>`:''}</td>
   <td>${input('material',l.material,'maxlength="120" class="bill-material"')}</td>
   <td class="num">${input('km',l.km,'type="number" min="0" max="15000" step="1" class="bill-num"')}${(l.parts||[]).map(p=>`<small title="${esc(p.driver)}">${esc(p.plate)}: ${Math.round(p.km)} km${p.empty_km!=null?` +${Math.round(p.empty_km)} empty`:''}</small>`).join('')}</td>
@@ -43,7 +43,7 @@ async function saveBillLine(row){const data={order_id:Number(row.dataset.line)};
 const REVERSE_CHARGE='Inversión del sujeto pasivo · Reverse charge (art. 196 Directiva 2006/112/CE).';
 function openInvoice(key){const g=billingData.pending.find(x=>x.key===key);if(!g)return;const issuer=issuerOf(g.issuer_id),today=dayOf(state.now),vat=Number(g.client_vat_pct??issuer.iva_pct);
   showModal('New invoice',`<form id="invoice-form" data-key="${esc(key)}">${errorBox}
-  <p class="subtitle"><strong>${esc(g.client)}</strong> · ${esc(g.plate)} · ${monthLabel(g.month)} · ${g.lines.length} trip${g.lines.length>1?'s':''}<br>Issued by <strong>${esc(issuer.name)}</strong>${issuer.own?'':` · by ${esc(billingData.issuers.find(i=>i.own)?.name||'MalcomTrans')} on its behalf`} · series ${esc(issuer.series)}</p>
+  <p class="subtitle"><strong>${esc(g.client)}</strong> · ${esc(g.period_label)} · ${esc(g.plates.join(', '))} · ${g.lines.length} trip${g.lines.length>1?'s':''}<br>Issued by <strong>${esc(issuer.name)}</strong>${issuer.own?'':` · by ${esc(billingData.issuers.find(i=>i.own)?.name||'MalcomTrans')} on its behalf`} · series ${esc(issuer.series)}</p>
   ${!issuer.nif?notice(`Add the NIF of ${esc(issuer.name)} in Billing › Issuers before making the invoice.`,true):''}
   <div class="form-grid"><div class="field"><label for="inv-date">Invoice date</label><input id="inv-date" name="issue_date" type="date" required value="${today}"></div>
   <div class="field"><label for="inv-due">Payment date (optional)</label><input id="inv-due" name="due_date" type="date"></div>
@@ -55,8 +55,8 @@ function openInvoice(key){const g=billingData.pending.find(x=>x.key===key);if(!g
 function invoiceTotals(){const form=$('#invoice-form');if(!form)return;const g=billingData.pending.find(x=>x.key===form.dataset.key),base=g.base,iva=Math.round(base*Number(form.elements.iva_pct.value||0))/100,irpf=Math.round(base*Number(form.elements.irpf_pct.value||0))/100;
   $('#inv-totals').innerHTML=`<div><span>Base</span><strong>${euro(base)}</strong></div><div><span>IVA</span><strong>${euro(iva)}</strong></div>${irpf?`<div><span>IRPF</span><strong>−${euro(irpf)}</strong></div>`:''}<div class="grand"><span>Total</span><strong>${euro(base+iva-irpf)}</strong></div>`;}
 function invoicesPanel(){const rows=billingData.invoices;
-  return `<section class="panel"><div class="table-wrap"><table class="bill-table"><thead><tr><th>Invoice</th><th>Date</th><th>Client</th><th>Tractor</th><th>Month</th><th class="num">Base</th><th class="num">IVA</th><th class="num">IRPF</th><th class="num">Total</th><th></th></tr></thead><tbody>
-  ${rows.map(i=>`<tr class="${i.status==='Cancelled'?'cancelled':''}"><td><strong>${esc(i.number)}</strong>${i.status==='Cancelled'?' <span class="badge">Cancelled</span>':' <span class="badge green">Done</span>'}<small>${esc(issuerOf(i.issuer_id)?.name||'')}</small></td><td>${formatDay(i.issue_date)}</td><td>${esc(i.client)}</td><td>${esc(i.plate)}</td><td>${monthLabel(i.month)}</td>
+  return `<section class="panel"><div class="table-wrap"><table class="bill-table"><thead><tr><th>Invoice</th><th>Date</th><th>Client</th><th>Tractors</th><th>Period</th><th class="num">Base</th><th class="num">IVA</th><th class="num">IRPF</th><th class="num">Total</th><th></th></tr></thead><tbody>
+  ${rows.map(i=>`<tr class="${i.status==='Cancelled'?'cancelled':''}"><td><strong>${esc(i.number)}</strong>${i.status==='Cancelled'?' <span class="badge">Cancelled</span>':' <span class="badge green">Done</span>'}<small>${esc(issuerOf(i.issuer_id)?.name||'')}</small></td><td>${formatDay(i.issue_date)}</td><td>${esc(i.client)}</td><td>${esc(i.plate)}</td><td>${i.period?esc(i.period_label||i.period):monthLabel(i.month)}</td>
   <td class="num">${euro(i.base)}</td><td class="num">${euro(i.iva)}</td><td class="num">${i.irpf?'−'+euro(i.irpf):'—'}</td><td class="num"><strong>${euro(i.total)}</strong></td>
   <td class="bill-actions"><a class="btn small" href="/api/invoice.pdf?id=${i.id}" target="_blank" rel="noopener">PDF</a>${i.status==='Cancelled'?'':`<button class="btn small" data-bill="cancel" data-id="${i.id}">Cancel</button>`}</td></tr>`).join('')||'<tr><td colspan="10" class="muted">No invoices yet.</td></tr>'}
   </tbody></table></div></section>`;}

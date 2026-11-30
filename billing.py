@@ -82,6 +82,20 @@ def _issuer_for(carrier, all_issuers):
     return next((i for i in all_issuers if not i["own"] and i["carrier"].casefold() == (carrier or "").casefold()), own)
 
 
+MONTHS_ES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
+
+
+def _period(day):
+    """The half month of an invoice: 'YYYY-MM-1' (days 1–15) or 'YYYY-MM-2' (16 to the end)."""
+    return f"{day[:7]}-{1 if int(day[8:10]) <= 15 else 2}"
+
+
+def period_label(period):
+    year, month, half = period.split("-")
+    last = 15 if half == "1" else (date(int(year) + (month == "12"), int(month) % 12 + 1, 1) - date.resolution).day
+    return f"{'1' if half == '1' else '16'}–{last} {MONTHS_ES[int(month) - 1]} {year}"
+
+
 def line_amount(line):
     """Total of one trip: a total typed by hand, else the rate on the weight (at least 24 t) or per trip."""
     if line["amount_manual"] is not None:
@@ -121,6 +135,7 @@ def _lines(db, where, args=()):
                               "km": part["km"], "empty_km": part["empty_km"]})
         day = parse_time(o["delivered_at"] or o["unloading_at"]).astimezone(ZONE).date()
         line = {"order_id": o["id"], "number": o["number"], "day": day.isoformat(), "month": day.isoformat()[:7],
+                "period": _period(day.isoformat()),
                 "client_id": o["client_id"], "client": o["client_name"] or "", "client_vat_pct": o["client_vat_pct"], "truck_id": o["truck_id"], "plate": o["plate"],
                 "carrier": o["carrier"], "from": f"{o['from_company']} ({o['from_city']})", "to": f"{o['to_company']} ({o['to_city']})",
                 "reference": o.get("reference") or "", "unload_reference": o.get("unload_reference") or "",
@@ -137,23 +152,28 @@ def _lines(db, where, args=()):
 
 
 def billing_state(db, data=None):
-    """Pending groups (client + tractor + month) and the invoices, for the Billing page."""
+    """Pending groups (client + half month, 1–15 and 16–end; split by issuer when an autónomo issues its own) and the
+    invoices, for the Billing page."""
     all_issuers = issuers(db)
     groups = {}
     for line in _lines(db, "o.status='Completed' AND o.invoice_id IS NULL"):
         issuer = _issuer_for(line["carrier"], all_issuers)
-        key = (line["client_id"] or 0, line["truck_id"], line["month"], issuer["id"])
-        group = groups.setdefault(key, {"key": "-".join(map(str, key)), "client_id": line["client_id"], "client": line["client"],
-                                        "truck_id": line["truck_id"], "plate": line["plate"], "month": line["month"],
-                                        "issuer_id": issuer["id"], "client_vat_pct": line["client_vat_pct"],
-                                        "lines": []})
+        key = (line["client_id"] or 0, line["period"], issuer["id"])
+        group = groups.setdefault(key, {"key": "_".join(map(str, key)), "client_id": line["client_id"], "client": line["client"],
+                                        "period": line["period"], "period_label": period_label(line["period"]),
+                                        "month": line["month"], "issuer_id": issuer["id"],
+                                        "client_vat_pct": line["client_vat_pct"], "lines": []})
         group["lines"].append(line)
     for group in groups.values():
+        group["lines"].sort(key=lambda l: (l["day"], l["number"]))
+        group["plates"] = sorted({l["plate"] for l in group["lines"] if l["plate"]})
         group["base"] = round(sum(l["amount"] or 0 for l in group["lines"]), 2)
         group["ready"] = bool(group["client_id"]) and not any(l["missing"] for l in group["lines"])
     invoices = [{key.lower(): row[key] for key in row.keys() if key.lower() not in ("lines", "issuer_data", "client_data")}
                 for row in db.execute("SELECT * FROM invoices ORDER BY issue_date DESC, id DESC LIMIT 500")]
-    return {"issuers": all_issuers, "pending": sorted(groups.values(), key=lambda g: (g["month"], g["client"].casefold(), g["plate"])),
+    for invoice in invoices:
+        invoice["period_label"] = period_label(invoice["period"]) if invoice.get("period") else ""
+    return {"issuers": all_issuers, "pending": sorted(groups.values(), key=lambda g: (g["period"], g["client"].casefold(), g["issuer_id"])),
             "invoices": invoices}
 
 
@@ -199,10 +219,14 @@ def create_invoice(db, data, user=""):
         if line["missing"]:
             raise ValueError(f"{line['number']}: enter the {' and '.join(line['missing'])} first.")
     all_issuers = issuers(db)
-    keys = {(l["client_id"], l["truck_id"], l["month"], _issuer_for(l["carrier"], all_issuers)["id"]) for l in lines}
+    keys = {(l["client_id"], l["period"], _issuer_for(l["carrier"], all_issuers)["id"]) for l in lines}
     if len(keys) != 1:
-        raise ValueError("An invoice has one client, one tractor and one month.")
-    client_id, truck_id, month, issuer_id = keys.pop()
+        raise ValueError("An invoice has one client and one half month (1–15 or 16 to the end).")
+    client_id, period, issuer_id = keys.pop()
+    month = period[:7]
+    plates = sorted({l["plate"] for l in lines if l["plate"]})
+    trucks = {l["truck_id"] for l in lines}
+    truck_id = trucks.pop() if len(trucks) == 1 else None
     issuer, own = _issuer(db, issuer_id), next(i for i in all_issuers if i["own"])
     client = item(db, "locations", client_id)
     if not issuer["nif"] or not issuer["address"] or not issuer["city"]:
@@ -236,14 +260,15 @@ def create_invoice(db, data, user=""):
         issuer_data["on_behalf_by"] = {"name": own["name"], "nif": own["nif"]}
     client_data = {k: client.get(k) or "" for k in ("company", "nif", "address", "postal_code", "city", "country")}
     printed = [{k: line[k] for k in ("number", "day", "from", "to", "reference", "unload_reference", "km", "material",
-                                     "weight_kg", "basis", "rate", "amount", "amount_manual")} for line in lines]
+                                     "weight_kg", "basis", "rate", "amount", "amount_manual", "plate")}
+               for line in sorted(lines, key=lambda l: (l["day"], l["number"]))]
     cursor = db.execute(
         "INSERT INTO invoices (issuer_id, series, year, seq, number, issue_date, month, client_id, client, truck_id, plate, "
-        "base, iva_pct, iva, irpf_pct, irpf, total, notes, lines, issuer_data, client_data, status, created_at, created_by, due_date) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Issued',?,?,?)",
+        "base, iva_pct, iva, irpf_pct, irpf, total, notes, lines, issuer_data, client_data, status, created_at, created_by, due_date, "
+        "period) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Issued',?,?,?,?)",
         (issuer["id"], issuer["series"], year, seq, invoice_number, issue_day, month, client_id, client["company"], truck_id,
-         lines[0]["plate"], base, iva_pct, iva, irpf_pct, irpf, total, text(data, "notes", False, 500), json.dumps(printed),
-         json.dumps(issuer_data), json.dumps(client_data), stamp(datetime.now(UTC)), user, due_day))
+         ", ".join(plates), base, iva_pct, iva, irpf_pct, irpf, total, text(data, "notes", False, 500), json.dumps(printed),
+         json.dumps(issuer_data), json.dumps(client_data), stamp(datetime.now(UTC)), user, due_day, period))
     invoice_id = cursor.lastrowid
     # The client's next invoice offers the same IVA (e.g. 0% for a client in another EU country).
     db.execute("UPDATE locations SET vat_pct=? WHERE id=?", (iva_pct, client_id))
@@ -415,7 +440,8 @@ def invoice_pdf(db, invoice_id):
         title = f"{_day(line['day'])} · Transporte {line['from']} → {line['to']}"
         details = " · ".join(p for p in (line.get("material"), f"Ref. {line['reference']}" if line.get("reference") else "",
                                          f"Ref. descarga {line['unload_reference']}" if line.get("unload_reference") else "",
-                                         f"{line['km']:.0f} km" if line.get("km") else "", line["number"]) if p)
+                                         f"{line['km']:.0f} km" if line.get("km") else "", line.get("plate", ""),
+                                         line["number"]) if p)
         wrapped = [(8, part) for part in _wrap_width(title, b"F1", 8, 250)] + \
                   [(7, part) for part in _wrap_width(details, b"F1", 7, 250)]
         height = 11 * len(wrapped) + 6

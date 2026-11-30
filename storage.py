@@ -497,7 +497,8 @@ def initialize(target):
         added = set()
         for table, column, kind in (("billing_issuers", "contact", "TEXT NOT NULL DEFAULT ''"),
                                     ("billing_issuers", "registry", "TEXT NOT NULL DEFAULT ''"),
-                                    ("invoices", "due_date", "TEXT"), ("locations", "vat_pct", "REAL")):
+                                    ("invoices", "due_date", "TEXT"), ("invoices", "period", "TEXT"),
+                                    ("locations", "vat_pct", "REAL")):
             if column not in {row["name"].lower() for row in db.execute(f"PRAGMA table_info({table})")}:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
                 added.add(column)
