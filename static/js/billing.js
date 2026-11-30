@@ -28,7 +28,7 @@ function groupCard(g){const issuer=issuerOf(g.issuer_id),need=!g.client_id?'Choo
   <div class="table-wrap"><table class="bill-table"><thead><tr><th>Date</th><th>Trip</th><th>Material</th><th class="num">Km</th><th class="num">Weight kg</th><th class="num">Rate</th><th class="num">Total €</th></tr></thead>
   <tbody>${g.lines.map(billLine).join('')}</tbody></table></div></section>`;}
 function billLine(l){const input=(f,value,attrs='')=>`<input data-bill-field="${f}" value="${value==null?'':esc(value)}" ${attrs}>`;
-  return `<tr data-line="${l.order_id}" class="${l.missing.length?'missing':''}"><td>${formatDay(l.day)}<small class="plate">${esc(l.plate)}</small></td>
+  return `<tr data-line="${l.order_id}" class="${l.missing.length?'missing':''}"><td>${formatDay(l.day)}<small class="plate">${esc(l.vehicles||l.plate)}</small></td>
   <td><button class="link-button" data-action="order-detail" data-id="${l.order_id}">${esc(l.number)}</button><small>${esc(l.from)} → ${esc(l.to)}</small>${l.reference?`<small>Ref. ${esc(l.reference)}</small>`:''}</td>
   <td>${input('material',l.material,'maxlength="120" class="bill-material"')}</td>
   <td class="num">${input('km',l.km,'type="number" min="0" max="15000" step="1" class="bill-num"')}${(l.parts||[]).map(p=>`<small title="${esc(p.driver)}">${esc(p.plate)}: ${Math.round(p.km)} km</small>`).join('')}</td>

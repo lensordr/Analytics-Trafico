@@ -12,6 +12,7 @@ it; a cancelled invoice keeps its number and puts its trips back to Pending.
 """
 from datetime import date, datetime
 import json
+import re
 from pathlib import Path
 
 from common import item, text
@@ -163,6 +164,11 @@ def period_label(period):
     return f"{'1' if half == '1' else '16'}–{last} {MONTHS_ES[int(month) - 1]} {year}"
 
 
+def registration(plate):
+    """A tractor's registration as on its papers: '0934GCD (NAZAR)' → '0934GCD'."""
+    return re.sub(r"\s*\(.*?\)", "", str(plate or "")).strip()
+
+
 def line_amount(line):
     """Total of one trip: a total typed by hand, else the rate on the real weight or per trip."""
     if line["amount_manual"] is not None:
@@ -193,6 +199,12 @@ def _lines(db, where, args=()):
     # Trips with a tractor change (trailer parked for another tractor): the km of each tractor, for its driver's pay.
     relays = {r["order_id"] for r in db.execute("SELECT DISTINCT order_id FROM order_stops WHERE kind='Tractor change'")}
     plates = {r["id"]: r["plate"] for r in db.execute("SELECT id, plate FROM trucks")}
+    # The tractors and trailers that did each trip, in order: the next tractor at a tractor change, the trailer
+    # picked up at a swap.
+    changes = {}
+    for r in db.execute("SELECT order_id, kind, truck_id, pick_trailer FROM order_stops "
+                        "WHERE kind IN ('Tractor change', 'Trailer swap') ORDER BY order_id, seq"):
+        changes.setdefault(r["order_id"], []).append(dict(r))
     names = {r["id"]: r["name"] for r in db.execute("SELECT id, name FROM drivers")}
     result = []
     for row in rows:
@@ -210,7 +222,7 @@ def _lines(db, where, args=()):
                                                "country": o["client_country"]}),
                 "client_index_pct": o["client_index_pct"], "by_loading": bool(o["client_by_loading"]),
                 "client_bank_iban": o["client_bank_iban"],
-                "loading_id": o["loading_id"], "truck_id": o["truck_id"], "plate": o["plate"],
+                "loading_id": o["loading_id"], "truck_id": o["truck_id"], "plate": registration(plates.get(o["truck_id"]) or o["plate"]),
                 "carrier": o["carrier"], "from": f"{o['from_company']} ({o['from_city']})", "to": f"{o['to_company']} ({o['to_city']})",
                 "reference": o.get("reference") or "", "unload_reference": o.get("unload_reference") or "",
                 "km": o["bill_km"] if o["bill_km"] is not None else round(o["distance_km"] or 0),
@@ -218,6 +230,15 @@ def _lines(db, where, args=()):
                 "weight_kg": o["bill_weight_kg"], "basis": o["rate_basis"] or "",
                 "rate": o["bill_rate"] if o["bill_rate"] is not None else o["rate"], "price_eur": o["price_eur"],
                 "amount_manual": o["bill_amount"], "invoice_id": o["invoice_id"], "parts": parts}
+        tractors, trailers = [line["plate"]], [registration(o["trailer"])]
+        for change in changes.get(o["id"], []):
+            if change["kind"] == "Tractor change" and change["truck_id"]:
+                tractors.append(registration(plates.get(change["truck_id"], "")))
+            if change["kind"] == "Trailer swap" and change["pick_trailer"]:
+                trailers.append(registration(change["pick_trailer"]))
+        tractors = list(dict.fromkeys(p for p in tractors if p))
+        trailers = list(dict.fromkeys(p for p in trailers if p))
+        line["vehicles"] = " / ".join(p for p in (" → ".join(tractors), " → ".join(trailers)) if p)
         line["amount"] = line_amount(line)
         line["missing"] = [label for label, bad in (("weight", not line["weight_kg"]), ("price", line["amount"] is None),
                                                     ("client", not line["client_id"])) if bad]
@@ -374,7 +395,7 @@ def create_invoice(db, data, user=""):
         issuer_data["on_behalf_by"] = {"name": own["name"], "nif": own["nif"]}
     client_data = {k: client.get(k) or "" for k in ("company", "nif", "address", "postal_code", "city", "country")}
     printed = [{k: line[k] for k in ("number", "day", "from", "to", "reference", "unload_reference", "km", "material",
-                                     "weight_kg", "basis", "rate", "amount", "amount_manual", "plate")}
+                                     "weight_kg", "basis", "rate", "amount", "amount_manual", "plate", "vehicles")}
                for line in sorted(lines, key=lambda l: (l["day"], l["number"]))]
     cursor = db.execute(
         "INSERT INTO invoices (issuer_id, series, year, seq, number, issue_date, month, client_id, client, truck_id, plate, "
@@ -556,7 +577,9 @@ def invoice_pdf(db, invoice_id):
         title = f"{_day(line['day'])} · Transporte {line['from']} → {line['to']}"
         details = " · ".join(p for p in (line.get("material"), f"Ref. {line['reference']}" if line.get("reference") else "",
                                          f"Ref. descarga {line['unload_reference']}" if line.get("unload_reference") else "",
-                                         f"{line['km']:.0f} km" if line.get("km") else "", line.get("plate", ""),
+                                         f"{line['km']:.0f} km" if line.get("km") else "",
+                                         ("Tractora " + line["vehicles"].replace(" / ", " · Remolque ")) if line.get("vehicles")
+                                         else line.get("plate", ""),
                                          line["number"]) if p)
         wrapped = [(8, part) for part in _wrap_width(title, b"F1", 8, 250)] + \
                   [(7, part) for part in _wrap_width(details, b"F1", 7, 250)]

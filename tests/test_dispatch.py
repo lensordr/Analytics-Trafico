@@ -949,6 +949,7 @@ class DispatchTests(unittest.TestCase):
         with connect(self.database) as db:
             line = [l for l in billing._lines(db,"o.id=?",(order,))][0]
             self.assertEqual([p["plate"] for p in line["parts"]],["TEST-001","RELAY-2"])
+            self.assertEqual(line["vehicles"],"TEST-001 → RELAY-2 / TR-001")  # every tractor and the trailer, on the invoice
 
     def test_parked_trailer_taken_days_later_by_the_same_tractor(self):
         from orders import tractor_segments
