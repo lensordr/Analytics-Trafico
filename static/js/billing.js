@@ -33,7 +33,7 @@ function billLine(l){const input=(f,value,attrs='')=>`<input data-bill-field="${
   <td>${input('material',l.material,'maxlength="120" class="bill-material"')}</td>
   <td class="num">${input('km',l.km,'type="number" min="0" max="15000" step="1" class="bill-num"')}${(l.parts||[]).map(p=>`<small title="${esc(p.driver)}">${esc(p.plate)}: ${Math.round(p.km)} km</small>`).join('')}</td>
   <td class="num">${input('weight_kg',l.weight_kg,`type="number" min="1" max="60000" step="1" class="bill-num ${l.weight_kg?'':'need'}" placeholder="kg" required`)}</td>
-  <td class="num">${l.basis==='hour'?'<small>per hour</small>':input('rate',l.rate,'type="number" min="0" step="0.01" class="bill-num"')}<small>${esc(BILL_BASIS[l.basis]||'no rate')}</small></td>
+  <td class="num">${l.basis==='hour'?'<small>per hour</small>':input('rate',l.rate,'type="number" min="0" step="0.001" class="bill-num"')}<small>${esc(BILL_BASIS[l.basis]||'no rate')}</small></td>
   <td class="num">${input('amount',l.amount_manual,`type="number" min="0" step="0.01" class="bill-num ${l.amount==null?'need':''}" placeholder="${l.amount==null?'€':esc(Number(l.amount).toFixed(2))}"`)}<small>${l.amount_manual!=null?'typed':l.amount!=null?'from rate':'enter a total'}</small></td></tr>`;}
 // A changed field saves the whole trip row; the group's total and button follow.
 async function saveBillLine(row){const data={order_id:Number(row.dataset.line)};for(const input of row.querySelectorAll('[data-bill-field]'))data[input.dataset.billField]=input.value;
