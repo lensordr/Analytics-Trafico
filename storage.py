@@ -498,6 +498,10 @@ def initialize(target):
         for table, column, kind in (("billing_issuers", "contact", "TEXT NOT NULL DEFAULT ''"),
                                     ("billing_issuers", "registry", "TEXT NOT NULL DEFAULT ''"),
                                     ("invoices", "due_date", "TEXT"), ("invoices", "period", "TEXT"),
+                                    ("invoices", "index_pct", "REAL NOT NULL DEFAULT 0"),
+                                    ("invoices", "index_amount", "REAL NOT NULL DEFAULT 0"),
+                                    ("locations", "invoice_by_loading", "INTEGER NOT NULL DEFAULT 0"),
+                                    ("locations", "index_pct", "REAL"),
                                     ("locations", "vat_pct", "REAL")):
             if column not in {row["name"].lower() for row in db.execute(f"PRAGMA table_info({table})")}:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")

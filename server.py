@@ -709,6 +709,8 @@ class Handler(BaseHTTPRequestHandler):
                     result = billing.billing_state(db,data)
                 elif path == "/api/billing-line":
                     result = billing.save_line(db,data)
+                elif path == "/api/billing-client":
+                    result = billing.set_client_billing(db,data)
                 elif path == "/api/billing-issuer":
                     result = billing.save_issuer(db,data)
                 elif path == "/api/invoice-create":

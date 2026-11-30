@@ -115,7 +115,8 @@ def line_amount(line):
 def _lines(db, where, args=()):
     rows = db.execute(
         "SELECT o.*, f.city AS from_city, f.company AS from_company, d.city AS to_city, d.company AS to_company, "
-        "c.company AS client_name, c.vat_pct AS client_vat_pct FROM orders o JOIN locations f ON f.id=o.loading_id JOIN locations d ON d.id=o.unloading_id "
+        "c.company AS client_name, c.vat_pct AS client_vat_pct, c.index_pct AS client_index_pct, "
+        "c.invoice_by_loading AS client_by_loading FROM orders o JOIN locations f ON f.id=o.loading_id JOIN locations d ON d.id=o.unloading_id "
         f"LEFT JOIN locations c ON c.id=o.client_id WHERE {where} ORDER BY o.delivered_at, o.id", args).fetchall()
     materials = {}
     for stop in db.execute("SELECT order_id, material FROM order_stops WHERE kind='Loading' AND material!='' ORDER BY order_id, seq"):
@@ -135,7 +136,9 @@ def _lines(db, where, args=()):
         day = parse_time(o["delivered_at"] or o["unloading_at"]).astimezone(ZONE).date()
         line = {"order_id": o["id"], "number": o["number"], "day": day.isoformat(), "month": day.isoformat()[:7],
                 "period": _period(day.isoformat()),
-                "client_id": o["client_id"], "client": o["client_name"] or "", "client_vat_pct": o["client_vat_pct"], "truck_id": o["truck_id"], "plate": o["plate"],
+                "client_id": o["client_id"], "client": o["client_name"] or "", "client_vat_pct": o["client_vat_pct"],
+                "client_index_pct": o["client_index_pct"], "by_loading": bool(o["client_by_loading"]),
+                "loading_id": o["loading_id"], "truck_id": o["truck_id"], "plate": o["plate"],
                 "carrier": o["carrier"], "from": f"{o['from_company']} ({o['from_city']})", "to": f"{o['to_company']} ({o['to_city']})",
                 "reference": o.get("reference") or "", "unload_reference": o.get("unload_reference") or "",
                 "km": o["bill_km"] if o["bill_km"] is not None else round(o["distance_km"] or 0),
@@ -157,11 +160,13 @@ def billing_state(db, data=None):
     groups = {}
     for line in _lines(db, "o.status='Completed' AND o.invoice_id IS NULL"):
         issuer = _issuer_for(line["carrier"], all_issuers)
-        key = (line["client_id"] or 0, line["period"], issuer["id"])
+        key = (line["client_id"] or 0, line["period"], issuer["id"], line["loading_id"] if line["by_loading"] else 0)
         group = groups.setdefault(key, {"key": "_".join(map(str, key)), "client_id": line["client_id"], "client": line["client"],
                                         "period": line["period"], "period_label": period_label(line["period"]),
                                         "month": line["month"], "issuer_id": issuer["id"],
-                                        "client_vat_pct": line["client_vat_pct"], "lines": []})
+                                        "client_vat_pct": line["client_vat_pct"],
+                                        "client_index_pct": line["client_index_pct"], "by_loading": line["by_loading"],
+                                        "loading": line["from"] if line["by_loading"] else "", "lines": []})
         group["lines"].append(line)
     for group in groups.values():
         group["lines"].sort(key=lambda l: (l["day"], l["number"]))
@@ -172,8 +177,16 @@ def billing_state(db, data=None):
                 for row in db.execute("SELECT * FROM invoices ORDER BY issue_date DESC, id DESC LIMIT 500")]
     for invoice in invoices:
         invoice["period_label"] = period_label(invoice["period"]) if invoice.get("period") else ""
-    return {"issuers": all_issuers, "pending": sorted(groups.values(), key=lambda g: (g["period"], g["client"].casefold(), g["issuer_id"])),
+    return {"issuers": all_issuers, "pending": sorted(groups.values(), key=lambda g: (g["period"], g["client"].casefold(), g["issuer_id"], g["loading"])),
             "invoices": invoices}
+
+
+def set_client_billing(db, data):
+    """A client's invoicing choice: one invoice per loading point (e.g. a client with several sites) or all together."""
+    client = item(db, "locations", data.get("client_id"))
+    split = 1 if data.get("invoice_by_loading") in (True, 1, "1", "true", "on") else 0
+    db.execute("UPDATE locations SET invoice_by_loading=? WHERE id=?", (split, client["id"]))
+    return {"message": f"{client['company']}: " + ("one invoice per loading point." if split else "one invoice for all loading points.")}
 
 
 def save_line(db, data):
@@ -218,10 +231,12 @@ def create_invoice(db, data, user=""):
         if line["missing"]:
             raise ValueError(f"{line['number']}: enter the {' and '.join(line['missing'])} first.")
     all_issuers = issuers(db)
-    keys = {(l["client_id"], l["period"], _issuer_for(l["carrier"], all_issuers)["id"]) for l in lines}
+    keys = {(l["client_id"], l["period"], _issuer_for(l["carrier"], all_issuers)["id"],
+             l["loading_id"] if l["by_loading"] else 0) for l in lines}
     if len(keys) != 1:
-        raise ValueError("An invoice has one client and one half month (1–15 or 16 to the end).")
-    client_id, period, issuer_id = keys.pop()
+        raise ValueError("An invoice has one client and one half month (1–15 or 16 to the end)"
+                         + (", and one loading point for this client." if lines[0]["by_loading"] else "."))
+    client_id, period, issuer_id, _ = keys.pop()
     month = period[:7]
     plates = sorted({l["plate"] for l in lines if l["plate"]})
     trucks = {l["truck_id"] for l in lines}
@@ -247,10 +262,13 @@ def create_invoice(db, data, user=""):
             raise ValueError("The payment date cannot be before the invoice date.")
     iva_pct = number(data, "iva_pct", client.get("vat_pct") if client.get("vat_pct") is not None else issuer["iva_pct"], 0, 30)
     irpf_pct = number(data, "irpf_pct", issuer["irpf_pct"], 0, 30)
+    index_pct = number(data, "index_pct", client.get("index_pct") or 0, -50, 100)
     year = issue_day[:4]
     seq = (db.execute("SELECT max(seq) FROM invoices WHERE issuer_id=? AND year=?", (issuer["id"], year)).fetchone()[0] or 0) + 1
     invoice_number = f"{issuer['series']}-{year}-{seq:04d}"
-    base = _money(sum(line["amount"] for line in lines))
+    trips = _money(sum(line["amount"] for line in lines))
+    index_amount = _money(trips * index_pct / 100)
+    base = _money(trips + index_amount)
     iva, irpf = _money(base * iva_pct / 100), _money(base * irpf_pct / 100)
     total = _money(base + iva - irpf)
     issuer_data = {k: issuer[k] for k in ("name", "nif", "address", "postal_code", "city", "country", "iban", "own",
@@ -264,13 +282,14 @@ def create_invoice(db, data, user=""):
     cursor = db.execute(
         "INSERT INTO invoices (issuer_id, series, year, seq, number, issue_date, month, client_id, client, truck_id, plate, "
         "base, iva_pct, iva, irpf_pct, irpf, total, notes, lines, issuer_data, client_data, status, created_at, created_by, due_date, "
-        "period) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Issued',?,?,?,?)",
+        "period, index_pct, index_amount) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Issued',?,?,?,?,?,?)",
         (issuer["id"], issuer["series"], year, seq, invoice_number, issue_day, month, client_id, client["company"], truck_id,
          ", ".join(plates), base, iva_pct, iva, irpf_pct, irpf, total, text(data, "notes", False, 500), json.dumps(printed),
-         json.dumps(issuer_data), json.dumps(client_data), stamp(datetime.now(UTC)), user, due_day, period))
+         json.dumps(issuer_data), json.dumps(client_data), stamp(datetime.now(UTC)), user, due_day, period,
+         index_pct, index_amount))
     invoice_id = cursor.lastrowid
     # The client's next invoice offers the same IVA (e.g. 0% for a client in another EU country).
-    db.execute("UPDATE locations SET vat_pct=? WHERE id=?", (iva_pct, client_id))
+    db.execute("UPDATE locations SET vat_pct=?, index_pct=? WHERE id=?", (iva_pct, index_pct, client_id))
     db.execute(f"UPDATE orders SET invoice_id=? WHERE id IN ({','.join('?' * len(ids))})", (invoice_id, *ids))
     return {"id": invoice_id, "number": invoice_number,
             "message": f"Invoice {invoice_number} made: {len(ids)} trip{'s' if len(ids) > 1 else ''}, total {total:.2f} €."}
@@ -453,6 +472,16 @@ def invoice_pdf(db, invoice_id):
         text(b"F1", 8, 452, y, _money_text(unit) if unit is not None else "", True)
         text(b"F1", 8, 536, y, _money_text(line["amount"]), True)
         y -= height
+        rule(L, y + 9, R, b"0.9", 0.4)
+    if inv.get("index_amount"):
+        trips = inv["base"] - inv["index_amount"]
+        if y - 17 < 120:
+            y = new_page()
+        text(b"F1", 8, 61, y, f"Indexación {_num(inv['index_pct'])} % sobre {_money_text(trips)}")
+        text(b"F1", 8, 349, y, f"{_num(inv['index_pct'])} %", True)
+        text(b"F1", 8, 452, y, _money_text(trips), True)
+        text(b"F1", 8, 536, y, _money_text(inv["index_amount"]), True)
+        y -= 17
         rule(L, y + 9, R, b"0.9", 0.4)
     notes = []
     if issuer.get("on_behalf_by"):

@@ -497,6 +497,31 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual([(g["period_label"],g["plates"],len(g["lines"])) for g in groups],
                              [("1–15 ene 2030",["TEST-001","TEST-002"],2),("16–31 ene 2030",["TEST-001"],1)])
 
+    def test_client_invoiced_per_loading_point_with_indexation(self):
+        import billing
+        with connect(self.database) as db:
+            db.execute("UPDATE locations SET nif='B1', address='Calle 1' WHERE id=?",(self.a,))
+            own = billing.issuers(db)[0]
+            billing.save_issuer(db,{**own,"name":"Malcom","nif":"B9","address":"Calle 1","city":"Castellgalí"})
+            site = self.add_location(db,"Granollers",41.6,2.28)
+            for loading,day in ((self.a,"07"),(site,"08"),(self.a,"09")):
+                order = app.create_order(db,self.manual_payload(loading_id=loading,pickup_at=f"2030-01-{day}T08:00",unloading_arrive_at=f"2030-01-{day}T15:00",
+                                                                client_id=self.a,rate_basis="trip",rate=1000))
+                for seq in (1,2):
+                    app.set_stop_status(db,{"order_id":order,"seq":seq,"done_at":f"2030-01-{day}T{'08' if seq==1 else '15'}:00"})
+                billing.save_line(db,{"order_id":order,"weight_kg":24000})
+            self.assertEqual([len(g["lines"]) for g in billing.billing_state(db)["pending"]],[3])
+            billing.set_client_billing(db,{"client_id":self.a,"invoice_by_loading":True})
+            groups = billing.billing_state(db)["pending"]
+            self.assertEqual([(g["loading"].split(" (")[1][:-1],len(g["lines"])) for g in groups],[("Granollers",1),("Madrid",2)])
+            with self.assertRaisesRegex(ValueError,"one loading point"):
+                billing.create_invoice(db,{"order_ids":[l["order_id"] for g in groups for l in g["lines"]]})
+            made = billing.create_invoice(db,{"order_ids":[l["order_id"] for l in groups[1]["lines"]],"index_pct":3.5,"iva_pct":21})
+            invoice = db.execute("SELECT * FROM invoices WHERE id=?",(made["id"],)).fetchone()
+            self.assertEqual((invoice["index_amount"],invoice["base"],invoice["iva"],invoice["total"]),(70.0,2070.0,434.7,2504.7))
+            self.assertIn(b"Indexaci",billing.invoice_pdf(db,made["id"])[1])
+            self.assertEqual(billing.billing_state(db)["pending"][0]["client_index_pct"],3.5)  # offered again next time
+
     def test_driver_pay_estimates_24_t_until_the_weight_is_entered(self):
         import billing, pay
         with connect(self.database) as db:

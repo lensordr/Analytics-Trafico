@@ -362,3 +362,4 @@ tr.soon .service-bar{color:#f59e0b}tr.overdue .service-bar{color:#d92d20}
 .bill-table input.chosen{border-color:#2f6b45;background:#eef6f0}.pay-title{margin:18px 0 8px;font-size:15px}
 .pay-lines summary{cursor:pointer;font-size:12px;color:#6b7766}.pay-lines small{display:block}
 .pay-weight{display:flex;gap:4px;align-items:center;justify-content:flex-end;font-size:11px;color:#6b7766;margin-top:4px}.pay-weight input{width:84px}
+.bill-split{display:flex;gap:6px;align-items:center;font-size:12px;color:#6b7766;margin-top:4px;cursor:pointer}.bill-loading{font-weight:500;color:#2f6b45}
