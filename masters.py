@@ -245,6 +245,12 @@ def save_master(db, kind, data):
         for key, default, low, high in [("height",4,.5,6),("width",2.55,.5,4),("length",16.5,2,30),("weight",40000,1000,100000)]:
             values[key] = number(data, key, default, low, high)
         values.update(service_values(db, data))
+        # A trailer is on one tractor at a time.
+        if trailer:
+            other = db.execute("SELECT plate FROM trucks WHERE trailer_id=? AND id!=? AND archived_at IS NULL",
+                               (trailer["id"], data.get("id") or 0)).fetchone()
+            if other:
+                raise ValueError(f"Trailer {trailer['plate']} is on tractor {other['plate']}. Take it off there first.")
         # Malcom's own tractor (not an autonomo's): only these are on the Maintenance page and the workshop's list.
         if "own_fleet" in data:
             values["own_fleet"] = 1 if data["own_fleet"] else 0
@@ -257,6 +263,9 @@ def save_master(db, kind, data):
             if same.get("archived_at"):
                 raise ValueError(archived_message(same, label))
             raise ValueError(f"{label} {same['plate']} already exists.")
+    if kind == "trucks" and values["trailer_id"]:
+        # On this tractor: no longer parked.
+        db.execute("UPDATE trailers SET parked_location_id=NULL, parked_at=NULL WHERE id=?", (values["trailer_id"],))
     if data.get("id"):
         row = item(db, kind, data["id"])
         if row.get("archived_at"):

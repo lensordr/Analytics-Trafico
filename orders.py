@@ -363,6 +363,23 @@ def trailer_spans(db):
     return spans
 
 
+def trailer_clash(db, trailer_ids, plate, start, end, truck_id, exclude=0):
+    """Orders of another tractor that use one of these trailers at the same time: a trailer is on one trip at a time
+    (the same tractor may plan its next load before the previous one is unloaded)."""
+    wanted = {value for value in trailer_ids if value}
+    plate = (plate or "").casefold()
+    trucks = {row["id"]: (row["number"], row["truck_id"]) for row in db.execute(
+        "SELECT id, number, truck_id FROM orders WHERE status!='Cancelled' AND id!=?", (exclude,))}
+    found = []
+    for order_id, spans in trailer_spans(db).items():
+        if order_id not in trucks or trucks[order_id][1] == truck_id:
+            continue
+        if any((tid in wanted or (plate and text_plate.casefold() == plate)) and start < b and end > a
+               for tid, text_plate, a, b in spans):
+            found.append(trucks[order_id][0])
+    return found
+
+
 def tractor_segments(order, stops):
     """Which tractor and driver have the order when: [(truck_id, driver_id, start, end, first_seq, last_seq)].
     A tractor change ends the previous tractor's part when the trailer is left (confirmed, else planned end of the
@@ -458,6 +475,12 @@ def create_order(db, data):
     picks = [stop["pick"]["id"] for stop in stops if stop.get("pick")]
     collision = conflicts(db, truck["id"], driver["id"], trailer, pickup, parse_time(plan["available_at"]), data.get("id",0),
                           trailer_id=trailer_id, trailer_ids=picks, segments=plan_segments(truck, driver, stops, plan))
+    # A trailer is on one trip at a time: another tractor's trip with the same trailer then blocks the order.
+    busy_trailer = trailer_clash(db, [trailer_id, *picks], trailer, pickup, parse_time(plan["available_at"]), truck["id"],
+                                 data.get("id", 0))
+    if busy_trailer:
+        raise ValueError(f"Trailer {trailer or 'chosen'} is already on {', '.join(busy_trailer)} at that time "
+                         "(with another tractor). Choose another trailer or change the times.")
     # Manual times (freestyle planning by day): the next load may be planned before the previous one is unloaded;
     # the office sees a warning. Driving-rules orders stay strictly one after the other.
     if collision and uses_rules(plan):

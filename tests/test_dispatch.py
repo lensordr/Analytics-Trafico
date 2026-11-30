@@ -892,11 +892,11 @@ class DispatchTests(unittest.TestCase):
             # No time limit from the first order: the dispatcher decides when the other tractor takes it.
             app.create_order(db,relay("2030-01-07T12:00"))
         with connect(self.database) as db:
-            # The trailer picked up at the swap stays busy with the first tractor until it is free: with manual times
-            # the office may still plan it (freestyle), and sees the overlap.
-            again = app.create_order(db,{**relay("2030-01-08T09:00"),"trailer_id":app.find_by_plate(db,"trailers","TR-EMPTY")["id"],
-                                         "unloading_arrive_at":"2030-01-08T12:00"})
-            self.assertTrue(app.order_overlaps(db,again))
+            # The trailer picked up at the swap stays busy with the first tractor until it is free: a trailer is on one
+            # trip at a time, so another tractor cannot take it then.
+            with self.assertRaisesRegex(ValueError,"Trailer TR-EMPTY is already on"):
+                app.create_order(db,{**relay("2030-01-08T09:00"),"trailer_id":app.find_by_plate(db,"trailers","TR-EMPTY")["id"],
+                                     "unloading_arrive_at":"2030-01-08T12:00"})
             self.assertTrue(first)
 
     def test_parked_trailer_waits_for_another_tractor_with_km_per_tractor(self):
@@ -1382,6 +1382,20 @@ class DispatchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"preserve order history"):
                 app.save_master(db,"locations",{"id":self.a,"company":"Changed","city":"Madrid","postal_code":"28001","country":"Spain"})
 
+    def test_a_trailer_is_on_one_tractor_and_one_trip_at_a_time(self):
+        with connect(self.database) as db:
+            with self.assertRaisesRegex(ValueError,"Trailer TR-001 is on tractor TEST-001"):
+                app.save_master(db,"trucks",{"plate":"TEST-009","trailer_id":self.trailer,"operation":"Local"})
+            # Parked, then put on a tractor in the form: no longer parked.
+            app.save_master(db,"trucks",{"id":self.truck,"plate":"TEST-001","trailer_id":"","operation":"International"})
+            db.execute("UPDATE trailers SET parked_location_id=? WHERE id=?",(self.a,self.trailer))
+            other = app.save_master(db,"trucks",{"plate":"TEST-009","trailer_id":self.trailer,"operation":"Local"})
+            app.save_master(db,"trucks",{"id":other,"plate":"TEST-009","trailer_id":self.trailer,"operation":"Local"})
+            self.assertIsNone(app.item(db,"trailers",self.trailer)["parked_location_id"])
+            # The same tractor may plan its next load before the previous one is unloaded (same trailer).
+            app.create_order(db,self.manual_payload(trailer_id=self.trailer,unloading_arrive_at="2030-01-08T10:00"))
+            app.create_order(db,self.manual_payload(trailer_id=self.trailer,pickup_at="2030-01-08T08:00",unloading_arrive_at="2030-01-08T18:00"))
+
     def test_same_trailer_and_driver_cannot_overlap(self):
         with connect(self.database) as db:
             app.create_order(db,self.payload)
@@ -1389,7 +1403,7 @@ class DispatchTests(unittest.TestCase):
             d2=app.save_master(db,"drivers",{"name":"Second Driver"})
             t2=app.save_master(db,"trucks",{"plate":"TEST-002","operation":"Local","driver_id":d2})
         with connect(self.database) as db:
-            with self.assertRaisesRegex(ValueError,"already assigned"):
+            with self.assertRaisesRegex(ValueError,"Trailer TR-001 is already on"):
                 app.create_order(db,{**self.payload,"truck_id":t2,"driver_id":d2})
 
     def test_carry_forward_prevents_fresh_clock_reset(self):
