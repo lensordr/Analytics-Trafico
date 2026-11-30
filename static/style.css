@@ -365,3 +365,4 @@ tr.soon .service-bar{color:#f59e0b}tr.overdue .service-bar{color:#d92d20}
 .bill-split{display:flex;gap:6px;align-items:center;font-size:12px;color:#6b7766;margin-top:4px;cursor:pointer}.bill-loading{font-weight:500;color:#2f6b45}
 .relay-pick{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin:6px 0}.relay-pick label{display:flex;flex-direction:column;font-size:11px;color:#6b7766}
 .bill-client-opts{display:flex;gap:14px;flex-wrap:wrap;align-items:center}.bill-client-opts select{font:inherit;font-size:12px;padding:2px 4px;border:1px solid #cfd6cb;border-radius:6px;max-width:330px}
+.bank-rows{display:flex;flex-direction:column;gap:6px}.bank-row{display:grid;grid-template-columns:1fr 2.2fr 1fr;gap:6px}.bank-row input{padding:6px 8px;border:1px solid #cfd6cb;border-radius:6px;font:inherit;min-width:0}

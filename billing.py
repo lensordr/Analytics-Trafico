@@ -45,7 +45,53 @@ BASIS_LABEL = {"loading_t": "€/t cargada", "unloading_t": "€/t descargada", 
 
 
 def _issuer_row(row):
-    return {key.lower(): row[key] for key in row.keys()}
+    issuer = {key.lower(): row[key] for key in row.keys()}
+    issuer["accounts"] = _accounts(issuer)
+    return issuer
+
+
+def iban_text(iban):
+    """'ES9121000418450200051332' → 'ES91 2100 0418 4502 0005 1332'."""
+    iban = "".join(ch for ch in (iban or "") if ch.isalnum()).upper()
+    return " ".join(iban[i:i + 4] for i in range(0, len(iban), 4))
+
+
+def _valid_iban(iban):
+    if len(iban) < 15 or not iban[:2].isalpha() or not iban[2:4].isdigit():
+        return False
+    moved = iban[4:] + iban[:4]
+    return int("".join(str(int(ch, 36)) for ch in moved)) % 97 == 1
+
+
+def _accounts(issuer):
+    """The issuer's bank accounts [{bank, iban, bic}]; an older single IBAN counts as one."""
+    try:
+        accounts = json.loads(issuer.get("accounts") or "[]") if isinstance(issuer.get("accounts"), str) else issuer.get("accounts") or []
+    except ValueError:
+        accounts = []
+    accounts = [a for a in accounts if isinstance(a, dict) and a.get("iban")]
+    old = "".join(ch for ch in (issuer.get("iban") or "") if ch.isalnum()).upper()
+    if old and not any(a["iban"] == old for a in accounts):
+        accounts.append({"bank": "", "iban": old, "bic": ""})
+    return accounts
+
+
+def _read_accounts(data):
+    """Bank accounts from the issuer form (acc_bank_N, acc_iban_N, acc_bic_N) or a list."""
+    form = any(key.startswith("acc_iban_") for key in data)
+    rows = data.get("accounts") if not form and isinstance(data.get("accounts"), list) else [
+        {"bank": data.get(f"acc_bank_{n}", ""), "iban": data.get(f"acc_iban_{n}", ""), "bic": data.get(f"acc_bic_{n}", "")}
+        for n in range(20) if f"acc_iban_{n}" in data]
+    accounts = []
+    for row in rows:
+        iban = "".join(ch for ch in str(row.get("iban") or "") if ch.isalnum()).upper()
+        if not iban:
+            continue
+        if not _valid_iban(iban):
+            raise ValueError(f"IBAN {iban_text(iban)} is not valid: check the digits.")
+        accounts.append({"bank": str(row.get("bank") or "").strip()[:60], "iban": iban,
+                         "bic": "".join(ch for ch in str(row.get("bic") or "") if ch.isalnum()).upper()[:11]})
+    return accounts
 
 
 def issuers(db):
@@ -65,6 +111,10 @@ def save_issuer(db, data):
               "series": text(data, "series", True, 12).upper().replace(" ", ""),
               "iva_pct": number(data, "iva_pct", 21, 0, 30), "irpf_pct": number(data, "irpf_pct", 0, 0, 30),
               "contact": text(data, "contact", False, 200), "registry": text(data, "registry", False, 300)}
+    if "accounts" in data or any(key.startswith("acc_iban_") for key in data):
+        accounts = _read_accounts(data)
+        values["accounts"] = json.dumps(accounts)
+        values["iban"] = accounts[0]["iban"] if accounts else values["iban"]
     if data.get("id"):
         current = _issuer(db, data["id"])
         if current["own"]:
@@ -134,7 +184,7 @@ def _lines(db, where, args=()):
     rows = db.execute(
         "SELECT o.*, f.city AS from_city, f.company AS from_company, d.city AS to_city, d.company AS to_company, "
         "c.company AS client_name, c.vat_pct AS client_vat_pct, c.index_pct AS client_index_pct, "
-        "c.vat_type AS client_vat_type, c.nif AS client_nif, c.country AS client_country, "
+        "c.vat_type AS client_vat_type, c.nif AS client_nif, c.country AS client_country, c.bank_iban AS client_bank_iban, "
         "c.invoice_by_loading AS client_by_loading FROM orders o JOIN locations f ON f.id=o.loading_id JOIN locations d ON d.id=o.unloading_id "
         f"LEFT JOIN locations c ON c.id=o.client_id WHERE {where} ORDER BY o.delivered_at, o.id", args).fetchall()
     materials = {}
@@ -159,6 +209,7 @@ def _lines(db, where, args=()):
                 "client_vat": client_vat_type({"vat_type": o["client_vat_type"], "nif": o["client_nif"],
                                                "country": o["client_country"]}),
                 "client_index_pct": o["client_index_pct"], "by_loading": bool(o["client_by_loading"]),
+                "client_bank_iban": o["client_bank_iban"],
                 "loading_id": o["loading_id"], "truck_id": o["truck_id"], "plate": o["plate"],
                 "carrier": o["carrier"], "from": f"{o['from_company']} ({o['from_city']})", "to": f"{o['to_company']} ({o['to_city']})",
                 "reference": o.get("reference") or "", "unload_reference": o.get("unload_reference") or "",
@@ -187,6 +238,7 @@ def billing_state(db, data=None):
                                         "month": line["month"], "issuer_id": issuer["id"],
                                         "client_vat_pct": line["client_vat_pct"],
                                         "vat_type": line["client_vat"][0], "vat_type_set": line["client_vat"][1],
+                                        "client_bank_iban": line["client_bank_iban"],
                                         "client_index_pct": line["client_index_pct"], "by_loading": line["by_loading"],
                                         "loading": line["from"] if line["by_loading"] else "", "lines": []})
         group["lines"].append(line)
@@ -308,6 +360,16 @@ def create_invoice(db, data, user=""):
     total = _money(base + iva - irpf)
     issuer_data = {k: issuer[k] for k in ("name", "nif", "address", "postal_code", "city", "country", "iban", "own",
                                           "contact", "registry")}
+    accounts = issuer["accounts"]
+    wanted = "".join(ch for ch in str(data.get("iban") or "") if ch.isalnum()).upper()
+    if wanted:
+        account = next((a for a in accounts if a["iban"] == wanted), None)
+        if account is None:
+            raise ValueError("Choose one of the issuer's bank accounts.")
+    else:
+        account = next((a for a in accounts if a["iban"] == (client.get("bank_iban") or "")), accounts[0] if accounts else None)
+    if account:
+        issuer_data.update(iban=account["iban"], bank=account["bank"], bic=account["bic"])
     if not issuer["own"]:
         issuer_data["on_behalf_by"] = {"name": own["name"], "nif": own["nif"]}
     client_data = {k: client.get(k) or "" for k in ("company", "nif", "address", "postal_code", "city", "country")}
@@ -324,8 +386,8 @@ def create_invoice(db, data, user=""):
          index_pct, index_amount, vat_type, vat_note))
     invoice_id = cursor.lastrowid
     # The client's next invoice offers the same IVA (e.g. 0% for a client in another EU country).
-    db.execute("UPDATE locations SET vat_pct=?, index_pct=?, vat_type=COALESCE(?, vat_type) WHERE id=?",
-               (iva_pct, index_pct, vat_type, client_id))
+    db.execute("UPDATE locations SET vat_pct=?, index_pct=?, vat_type=COALESCE(?, vat_type), bank_iban=COALESCE(?, bank_iban) WHERE id=?",
+               (iva_pct, index_pct, vat_type, account["iban"] if account else None, client_id))
     db.execute(f"UPDATE orders SET invoice_id=? WHERE id IN ({','.join('?' * len(ids))})", (invoice_id, *ids))
     return {"id": invoice_id, "number": invoice_number,
             "message": f"Invoice {invoice_number} made: {len(ids)} trip{'s' if len(ids) > 1 else ''}, total {total:.2f} €."}
@@ -549,7 +611,10 @@ def invoice_pdf(db, invoice_id):
         text(b"F2", 8.5, x, top + 8, label, color=RED)
     text(b"F1", 8, 66, top - 11, _day(inv["due_date"]) if inv.get("due_date") else "")
     text(b"F1", 8, 132, top - 11, _money_text(inv["total"]))
-    text(b"F1", 8, 207, top - 11, f"Bank transfer IBAN: {issuer.get('iban', '')}")
+    text(b"F1", 8, 207, top - 11, f"Bank transfer IBAN: {iban_text(issuer.get('iban', ''))}")
+    bank = " · ".join(p for p in (issuer.get("bank"), f"BIC {issuer['bic']}" if issuer.get("bic") else "") if p)
+    if bank:
+        text(b"F1", 7, 207, top - 21, bank)
     y = top - 32
     for part in note_rows:
         text(b"F1", 7.5, L, y, part)

@@ -526,6 +526,37 @@ class DispatchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"IVA type"):
                 billing.set_client_billing(db,{"client_id":self.a,"vat_type":"xx"})
 
+    def test_invoice_bank_account_chosen_and_remembered_per_client(self):
+        import billing
+        with connect(self.database) as db:
+            db.execute("UPDATE locations SET nif='B12345678', address='Calle 1' WHERE id=?",(self.a,))
+            own = billing.issuers(db)[0]
+            with self.assertRaisesRegex(ValueError,"not valid"):
+                billing.save_issuer(db,{**own,"name":"Malcom","nif":"B9","address":"Calle 1","city":"Castellgalí",
+                                        "acc_bank_0":"BBVA","acc_iban_0":"ES55 0000 0000 0000 0000 0002"})
+            billing.save_issuer(db,{**own,"name":"Malcom","nif":"B9","address":"Calle 1","city":"Castellgalí",
+                                    "acc_bank_0":"BBVA","acc_iban_0":"ES55 0000 0000 0000 0000 0001","acc_bic_0":"TESTESMMXXX",
+                                    "acc_bank_1":"Sabadell","acc_iban_1":"ES28 0000 0000 0000 0000 0002","acc_bic_1":"",
+                                    "acc_bank_2":"","acc_iban_2":""})
+            self.assertEqual([a["bank"] for a in billing.issuers(db)[0]["accounts"]],["BBVA","Sabadell"])
+            ids = []
+            for day in ("07","08"):
+                order = app.create_order(db,self.manual_payload(pickup_at=f"2030-01-{day}T08:00",unloading_arrive_at=f"2030-01-{day}T15:00",
+                                                                client_id=self.a,rate_basis="trip",rate=1000))
+                for seq in (1,2):
+                    app.set_stop_status(db,{"order_id":order,"seq":seq,"done_at":f"2030-01-{day}T{'08' if seq==1 else '15'}:00"})
+                billing.save_line(db,{"order_id":order,"weight_kg":24000})
+                ids.append(order)
+            with self.assertRaisesRegex(ValueError,"bank accounts"):
+                billing.create_invoice(db,{"order_ids":[ids[0]],"iban":"ES98 0000 0000 0000 0000 0003"})
+            made = billing.create_invoice(db,{"order_ids":[ids[0]],"iban":"ES28 0000 0000 0000 0000 0002"})
+            pdf = billing.invoice_pdf(db,made["id"])[1]
+            self.assertIn(b"ES28 0000 0000 0000 0000 0002",pdf)
+            self.assertIn(b"Sabadell",pdf)
+            self.assertEqual(billing.billing_state(db)["pending"][0]["client_bank_iban"],"ES2800000000000000000002")
+            made = billing.create_invoice(db,{"order_ids":[ids[1]]})  # the client's account again
+            self.assertIn(b"ES28 0000",billing.invoice_pdf(db,made["id"])[1])
+
     def test_client_invoiced_per_loading_point_with_indexation(self):
         import billing
         with connect(self.database) as db:
