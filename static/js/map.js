@@ -66,7 +66,7 @@ function fleetAssemblies(){const now=Date.now(),list=[];
       free_at:busyUntil?busyUntil.p.end:new Date(now).toISOString(),free_loc:freeLoc,own:/malcom/i.test(driver?.carrier||'')||!driver?.carrier});}
   return list;}
 function mapWaitingTrailers(){const list=[];
-  for(const o of state.orders.filter(x=>!['Cancelled','Completed'].includes(x.status)))for(const s of orderStops(o))if(s.kind==='Tractor change'&&!s.truck_id)list.push({trailer:o.trailer,loc:getLocation(s.location_id),to:getLocation(o.unloading_id),from:s.done_at||s.planned_at,order:o});
+  for(const o of state.orders.filter(x=>!['Cancelled','Completed'].includes(x.status)))for(const s of orderStops(o))if(s.kind==='Tractor change'&&(!s.truck_id||(s.status==='Done'&&!s.picked_up_at)))list.push({trailer:o.trailer,loc:getLocation(s.location_id),to:getLocation(o.unloading_id),from:s.done_at||s.planned_at,order:o});
   for(const t of state.trailers||[]){if(!t.active||t.archived_at||!t.parked_location_id)continue;const cargo=parkedTrailerCargo(t.id);if(!cargo?.order)continue;
     if(state.orders.some(o=>o.status!=='Cancelled'&&o.trailer_id===t.id&&Date.parse(o.pickup_at)>=Date.parse(cargo.at)))continue;
     list.push({trailer:t.plate,trailer_id:t.id,loc:getLocation(t.parked_location_id),to:getLocation(cargo.unloading?.location_id),from:t.parked_at||cargo.at,order:cargo.order});}

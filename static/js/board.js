@@ -6,7 +6,7 @@ const deliveryDay=o=>dayOf(o.delivered_at||o.unloading_at);
 // Tractor parts of an order, as on the server: a tractor change ends one tractor's part (when it leaves the trailer)
 // and starts the next one's. [{truck_id,driver_id,first,last,start,end}]; one part when there is no change.
 function orderParts(o){const stops=orderStops(o),parts=[];let cur={truck_id:o.truck_id,driver_id:o.driver_id,first:1,start:o.pickup_at};
-  for(const s of stops)if(s.kind==='Tractor change'){parts.push({...cur,last:s.seq,end:s.done_at||s.planned_end_at});cur={truck_id:s.truck_id||null,driver_id:s.driver_id||null,first:s.seq,start:s.done_at||s.planned_at};}
+  for(const s of stops)if(s.kind==='Tractor change'){parts.push({...cur,last:s.seq,end:s.done_at||s.planned_end_at});cur={truck_id:s.truck_id||null,driver_id:s.driver_id||null,first:s.seq,start:s.picked_up_at||s.pickup_at||s.done_at||s.planned_at};}
   parts.push({...cur,last:stops[stops.length-1]?.seq||1,end:o.available_at});return parts;}
 const hasRelay=o=>orderStops(o).some(s=>s.kind==='Tractor change');
 const partStops=(o,p)=>orderStops(o).filter(s=>s.seq>=p.first&&s.seq<=p.last);
@@ -20,12 +20,14 @@ function partVehicle(o,p){const t=state.trucks.find(x=>x.id===p.truck_id),d=stat
 // The part a stop belongs to: a tractor change belongs to the tractor that brings the trailer there.
 const stopPart=(o,s)=>orderParts(o).find(p=>s.seq>=p.first&&s.seq<=p.last)||orderParts(o)[0];
 const nextPart=(o,s)=>orderParts(o).find(p=>p.first===s.seq&&s.kind==='Tractor change');
-function relayText(o,s){const p=nextPart(o,s);if(!p)return '';const v=partVehicle(o,p);return p.truck_id?`${v.plate} · ${v.driver_name} takes the trailer`:'No tractor chosen yet · the loaded trailer waits here';}
+function relayText(o,s){const p=nextPart(o,s);if(!p)return '';const v=partVehicle(o,p);
+  if(!p.truck_id)return 'No tractor chosen yet · the loaded trailer waits here';
+  return `${v.plate} · ${v.driver_name} ${s.picked_up_at?`took the trailer ${formatDate(s.picked_up_at)}`:s.pickup_at?`takes the trailer ${formatDate(s.pickup_at)}`:'takes the trailer'}`;}
 function nextStop(o){return ['Cancelled','Completed'].includes(o.status)?null:orderStops(o).find(s=>s.status!=='Done')||null;}
 function lastDoneStop(o){return orderStops(o).filter(s=>s.status==='Done').pop()||null;}
 // First stop of an order that only picks up a loaded, parked trailer.
 const trailerPickupStop=(o,s)=>!!o.trailer_pickup&&s.seq===1&&s.kind==='Loading';
-function stopKindLabel(o,s){const n=orderStops(o).length;return trailerPickupStop(o,s)?'Pick up loaded trailer':s.kind==='Tractor change'?'Tractor change':s.kind==='Trailer swap'?'Trailer swap':s.kind==='Loading'?(s.seq===1?'Loading':'Extra loading'):(s.seq===n?'Unloading':'Extra unloading');}
+function stopKindLabel(o,s){const n=orderStops(o).length;return trailerPickupStop(o,s)?'Pick up loaded trailer':s.kind==='Tractor change'?'Trailer parked · next tractor':s.kind==='Trailer swap'?'Trailer swap':s.kind==='Loading'?(s.seq===1?'Loading':'Extra loading'):(s.seq===n?'Unloading':'Extra unloading');}
 function confirmLabel(o,s){return trailerPickupStop(o,s)?'✓ Trailer picked up':s.kind==='Tractor change'?'✓ Trailer handed over':s.kind==='Loading'?'✓ Loaded':s.kind==='Trailer swap'?'✓ Swap done':s.seq===orderStops(o).length?'✓ Delivered':'✓ Unloaded';}
 function trailerChain(o){return [o.trailer||'no trailer',...orderStops(o).filter(s=>s.kind==='Trailer swap').map(s=>s.pick_trailer)].join(' → ');}
 function routeText(o){return orderStops(o).map(s=>stopIcon[s.kind]+' '+(getLocation(s.location_id)?.city||'?')).join(' → ');}
@@ -42,8 +44,8 @@ function alertsPanel(){const list=deliveryAlerts();if(!list.length)return '';con
 function updateAlertCount(){const list=deliveryAlerts(),overdue=list.filter(x=>x.alert.kind==='overdue').length,el=$('#nav-alerts');if(!el)return;/* replaced by the To do count */el.hidden=!list.length;el.textContent=list.length;el.className=overdue?'overdue':'arriving';el.title=`${overdue} overdue · ${list.length-overdue} arriving within 2 h`;}
 function stopIsLate(s){return s.status!=='Done'&&Date.parse(s.planned_at)<Date.now();}
 // The order whose loaded trailer was left for another tractor (tractor change with no tractor yet): pending to unload.
-function relayWaiting(t){return state.orders.find(o=>!['Cancelled','Completed'].includes(o.status)&&o.trailer_id===t.id&&orderStops(o).some(s=>s.kind==='Tractor change'&&!s.truck_id&&s.status==='Done'));}
-function trailerWhere(t){if(t.archived_at)return 'Archived';if(t.parked_location_id){const p=getLocation(t.parked_location_id),w=relayWaiting(t);return `Parked${w?' · pending to unload → '+(getLocation(w.unloading_id)?.city||'?'):''} · ${p?.city||'?'}${t.parked_at?' since '+formatDate(t.parked_at):''}`;}const on=state.trucks.filter(x=>x.trailer_id===t.id&&!x.archived_at).map(x=>x.plate);return on.length?'On tractor '+on.join(', '):'Position not set';}
+function relayWaiting(t){for(const o of state.orders){if(['Cancelled','Completed'].includes(o.status)||o.trailer_id!==t.id)continue;const s=orderStops(o).find(x=>x.kind==='Tractor change'&&x.status==='Done'&&!x.picked_up_at);if(s)return {o,s,unloading_id:o.unloading_id,taker:s.truck_id?state.trucks.find(k=>k.id===s.truck_id)?.plate:''};}return null;}
+function trailerWhere(t){if(t.archived_at)return 'Archived';if(t.parked_location_id){const p=getLocation(t.parked_location_id),w=relayWaiting(t);return `Parked${w?` · pending to unload → ${getLocation(w.unloading_id)?.city||'?'}${w.taker?` · ${w.taker} picks it up ${w.s.pickup_at?formatDate(w.s.pickup_at):''}`:''}`:''} · ${p?.city||'?'}${t.parked_at?' since '+formatDate(t.parked_at):''}`;}const on=state.trucks.filter(x=>x.trailer_id===t.id&&!x.archived_at).map(x=>x.plate);return on.length?'On tractor '+on.join(', '):'Position not set';}
 function filteredOrders(){const has=(o,kind,text)=>!text||orderStops(o).some(s=>s.kind===kind&&placeLabel(getLocation(s.location_id)).toLowerCase().includes(text.toLowerCase()));return state.orders.filter(order=>
   orderParts(order).some(p=>partVehicle(order,p).plate.toLowerCase().includes(filters.plate.toLowerCase()))&&has(order,'Loading',filters.loading)&&has(order,'Unloading',filters.unloading)&&(!filters.operation||order.operation===filters.operation)&&(filters.status?order.status===filters.status:order.status!=='Cancelled'));}
 function opportunities(){const endDay=addDays(selectedDay,period-1),list=[];const orders=state.orders.filter(o=>o.status!=='Cancelled');

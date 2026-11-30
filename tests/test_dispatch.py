@@ -878,11 +878,45 @@ class DispatchTests(unittest.TestCase):
             parts = tractor_km(o,stops,json.loads(o["route_details"]))
             self.assertEqual([(p["truck_id"],p["km"]) for p in parts],
                              [(self.truck,stops[1]["leg_km"]),(second,stops[2]["leg_km"])])
+            # Chosen, but the trailer stays parked until it is picked up.
+            self.assertIsNone(app.item(db,"trucks",second)["trailer_id"])
+            self.assertEqual(app.item(db,"trailers",self.trailer)["parked_location_id"],base)
+            app.relay_picked_up(db,{"order_id":order,"seq":2,"at":"2030-01-08T09:00"})
+        with connect(self.database) as db:
             self.assertEqual(app.item(db,"trucks",second)["trailer_id"],self.trailer)
+            self.assertIsNone(app.item(db,"trailers",self.trailer)["parked_location_id"])
             app.set_stop_status(db,{"order_id":order,"seq":3,"done_at":"2030-01-09T10:00"})
         with connect(self.database) as db:
             line = [l for l in billing._lines(db,"o.id=?",(order,))][0]
             self.assertEqual([p["plate"] for p in line["parts"]],["TEST-001","RELAY-2"])
+
+    def test_parked_trailer_taken_days_later_by_the_same_tractor(self):
+        from orders import tractor_segments
+        with connect(self.database) as db:
+            base = self.add_location(db,"Base",41.65,-0.88)
+            order = app.create_order(db,self.manual_payload(trailer_id=self.trailer,unloading_arrive_at="2030-01-08T10:00"))
+            app.set_stop_status(db,{"order_id":order,"seq":1,"done_at":"2030-01-07T09:00"})
+        with connect(self.database) as db:
+            app.park_after_stop(db,{"order_id":order,"seq":1,"location_id":base,"done_at":"2030-01-07T15:00"})
+        with connect(self.database) as db:
+            self.assertIsNone(app.item(db,"trucks",self.truck)["trailer_id"])
+            # Two days later the same tractor goes back for it; the delivery moves after the pickup.
+            result = app.assign_tractor(db,{"order_id":order,"seq":2,"truck_id":self.truck,"pickup_at":"2030-01-09T08:00"})
+            self.assertIn("delivery now",result["message"])
+        with connect(self.database) as db:
+            o = app.item(db,"orders",order)
+            stops = app.order_stop_rows(db,order)
+            parts = tractor_segments(o,stops)
+            self.assertEqual([p[0] for p in parts],[self.truck,self.truck])
+            self.assertEqual(stamp(parts[1][2])[:16],stamp(parse_time("2030-01-09T08:00"))[:16])  # busy again from the pickup
+            self.assertGreater(parse_time(stops[2]["planned_at"]),parse_time("2030-01-09T08:00"))
+            self.assertEqual(json.loads(o["route_details"])["relay_empty"]["2"]["km"],0)  # it left the trailer there itself
+            self.assertEqual(app.item(db,"trailers",self.trailer)["parked_location_id"],base)  # still parked until taken
+            # Confirming the delivery means it was picked up.
+            app.set_stop_status(db,{"order_id":order,"seq":3,"done_at":"2030-01-09T18:00"})
+        with connect(self.database) as db:
+            self.assertIsNotNone(app.order_stop_rows(db,order)[1]["picked_up_at"])
+            self.assertEqual(app.item(db,"orders",order)["status"],"Completed")
 
     def test_parking_planned_after_a_stop_applies_when_it_is_confirmed(self):
         with connect(self.database) as db:
@@ -955,7 +989,8 @@ class DispatchTests(unittest.TestCase):
         with connect(self.database) as db:
             self.assertEqual(app.item(db,"trucks",self.truck)["trailer_id"],self.trailer)  # undo: back on the first one
             # Tractor chosen later (or changed) while the order is on its way; the new driver gets a new link.
-            with self.assertRaisesRegex(ValueError,"different tractor"):
+            # The tractor that left it may take it again, when it is free (here it has another order then).
+            with self.assertRaisesRegex(ValueError,"TEST-001 is already on"):
                 app.assign_tractor(db,{"order_id":order,"seq":2,"truck_id":self.truck})
             app.assign_tractor(db,{"order_id":order,"seq":2,"truck_id":third})
             stop = app.order_stop_rows(db,order)[1]

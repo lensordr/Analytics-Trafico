@@ -113,8 +113,11 @@ def weekly_availability(db, data, now=None):
     waiting = []
     for order in orders:
         for stop in order["stops"]:
-            if stop["kind"] == "Tractor change" and not stop.get("truck_id") and order["status"] != "Completed":
-                waiting.append({"order_id":order["id"], "number":order["number"], "seq":stop["seq"],
+            # A loaded trailer waiting for a tractor: none chosen yet, or chosen but not picked up yet (parked).
+            waits = not stop.get("truck_id") or (stop["status"] == "Done" and not stop.get("picked_up_at"))
+            if stop["kind"] == "Tractor change" and waits and order["status"] != "Completed":
+                taker = next((t for t in trucks if t["id"] == stop.get("truck_id")), None) if stop.get("truck_id") else None
+                waiting.append({"taker": taker["plate"] if taker else "", "pickup_at": stop.get("pickup_at"),"order_id":order["id"], "number":order["number"], "seq":stop["seq"],
                                 "trailer":order["trailer"], "location":locations.get(stop["location_id"]),
                                 "from":stop["done_at"] or stop["planned_at"], "left":stop["status"] == "Done",
                                 "unloading":locations.get(order["unloading_id"]), "client_id":order.get("client_id")})

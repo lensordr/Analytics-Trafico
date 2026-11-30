@@ -38,7 +38,7 @@ from tariffs import delete_tariff, save_tariff
 import photos
 from nearby import log_contact, nearby_companies
 from nextloads import next_loads
-from orders import assign_tractor, park_after_stop, build_plan, carry_clock, create_order, set_stop_status, update_stop_eta, uses_rules, move_order, order_overlaps
+from orders import assign_tractor, park_after_stop, relay_picked_up, build_plan, carry_clock, create_order, set_stop_status, update_stop_eta, uses_rules, move_order, order_overlaps
 from planner import UTC, ZONE, parse_time, stamp
 from storage import TursoReplica, backup_to, connect, rows
 from upcoming import weekly_availability
@@ -735,6 +735,8 @@ class Handler(BaseHTTPRequestHandler):
                     result = update_stop_eta(db,data)
                 elif path == "/api/order-park":
                     result = park_after_stop(db,data)
+                elif path == "/api/relay-picked-up":
+                    result = relay_picked_up(db,data)
                 elif path == "/api/assign-tractor":
                     result = assign_tractor(db,data)
                 elif path == "/api/road-km":
