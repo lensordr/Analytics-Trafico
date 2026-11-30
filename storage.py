@@ -492,6 +492,37 @@ def initialize(target):
             client_data TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Issued', created_at TEXT NOT NULL,
             created_by TEXT NOT NULL DEFAULT '', cancelled_at TEXT, cancelled_by TEXT NOT NULL DEFAULT '',
             UNIQUE (issuer_id, year, seq))""")
+        # Invoice layout: the issuer's footer (contact line, registry) and the payment date; the IVA % a client was
+        # last invoiced with (e.g. 0% for a Dutch client) is offered again on its next invoice.
+        added = set()
+        for table, column, kind in (("billing_issuers", "contact", "TEXT NOT NULL DEFAULT ''"),
+                                    ("billing_issuers", "registry", "TEXT NOT NULL DEFAULT ''"),
+                                    ("invoices", "due_date", "TEXT"), ("locations", "vat_pct", "REAL")):
+            if column not in {row["name"].lower() for row in db.execute(f"PRAGMA table_info({table})")}:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+                added.add(column)
+        if "contact" in added:
+            # MalcomTrans's own data, as on its invoice template (kept where already filled in).
+            db.execute("""UPDATE billing_issuers SET contact='655208089 · administracion@malcomtrans.com · www.malcomtrans.com',
+                registry='Inscrita en el Registro Mercantil de Barcelona, en el tomo 45.298, folio 192, hoja B-483323.',
+                name=CASE WHEN name IN ('', 'MalcomTrans') THEN 'MALCOM TRANS SLU' ELSE name END,
+                nif=CASE WHEN nif='' THEN 'ESB66750092' ELSE nif END,
+                address=CASE WHEN address='' THEN 'CALLE LLEVANT 25 CD 553' ELSE address END,
+                postal_code=CASE WHEN postal_code='' THEN '08297' ELSE postal_code END,
+                city=CASE WHEN city='' THEN 'CASTELLGALÍ (BARCELONA)' ELSE city END WHERE own=1""")
+        # Driver pay: each driver's pay type, the % of every trip counted in a month, and the closed months.
+        db.execute("""CREATE TABLE IF NOT EXISTS pay_profiles (
+            driver_id INTEGER PRIMARY KEY REFERENCES drivers(id), pay_type TEXT NOT NULL, pct REAL NOT NULL,
+            monthly_fixed REAL NOT NULL DEFAULT 0)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS pay_settlements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, driver_id INTEGER NOT NULL REFERENCES drivers(id), month TEXT NOT NULL,
+            pay_type TEXT NOT NULL, pct REAL NOT NULL, monthly_fixed REAL NOT NULL, counted REAL NOT NULL,
+            deducted REAL NOT NULL, pay REAL NOT NULL, lines TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'Closed',
+            closed_at TEXT NOT NULL, closed_by TEXT NOT NULL DEFAULT '', cancelled_at TEXT, cancelled_by TEXT NOT NULL DEFAULT '')""")
+        db.execute("""CREATE TABLE IF NOT EXISTS pay_allocations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER NOT NULL REFERENCES orders(id), first_seq INTEGER NOT NULL,
+            month TEXT NOT NULL, pct REAL NOT NULL, settlement_id INTEGER REFERENCES pay_settlements(id))""")
+        db.execute("CREATE INDEX IF NOT EXISTS pay_allocations_trip ON pay_allocations(order_id, first_seq)")
         order_columns = {row["name"].lower() for row in db.execute("PRAGMA table_info(orders)")}
         for column, kind in (("bill_weight_kg", "REAL"), ("bill_km", "REAL"), ("bill_material", "TEXT"),
                              ("bill_rate", "REAL"), ("bill_amount", "REAL"), ("invoice_id", "INTEGER REFERENCES invoices(id)")):

@@ -454,6 +454,70 @@ class DispatchTests(unittest.TestCase):
         payload.update(extra)
         return payload
 
+    def test_invoice_vat_choice_is_remembered_per_client_and_has_a_payment_date(self):
+        import billing
+        with connect(self.database) as db:
+            db.execute("UPDATE locations SET nif='NL123', address='Weg 1' WHERE id=?",(self.a,))
+            own = billing.issuers(db)[0]
+            billing.save_issuer(db,{**own,"name":"Malcom","nif":"B9","address":"Calle 1","city":"Castellgalí","iban":"ES00"})
+            ids = []
+            for day in ("07","09"):
+                order = app.create_order(db,self.manual_payload(pickup_at=f"2030-01-{day}T08:00",unloading_arrive_at=f"2030-01-{day}T15:00",
+                                                                client_id=self.a,rate_basis="trip",rate=900))
+                for seq in (1,2):
+                    app.set_stop_status(db,{"order_id":order,"seq":seq,"done_at":f"2030-01-{day}T{'08' if seq==1 else '15'}:00"})
+                billing.save_line(db,{"order_id":order,"weight_kg":24000})
+                ids.append(order)
+            with self.assertRaisesRegex(ValueError,"payment date cannot be before"):
+                billing.create_invoice(db,{"order_ids":[ids[0]],"issue_date":"2030-02-01","due_date":"2030-01-01"})
+            made = billing.create_invoice(db,{"order_ids":[ids[0]],"issue_date":"2030-02-01","due_date":"2030-03-01","iva_pct":0})
+            invoice = db.execute("SELECT * FROM invoices WHERE id=?",(made["id"],)).fetchone()
+            self.assertEqual((invoice["iva"],invoice["total"],invoice["due_date"]),(0.0,900.0,"2030-03-01"))
+            # The client's next group offers 0% again.
+            self.assertEqual(billing.billing_state(db)["pending"][0]["client_vat_pct"],0)
+            made = billing.create_invoice(db,{"order_ids":[ids[1]],"issue_date":"2030-02-02"})
+            self.assertEqual(db.execute("SELECT iva FROM invoices WHERE id=?",(made["id"],)).fetchone()[0],0.0)
+            name, pdf = billing.invoice_pdf(db,made["id"])
+            self.assertTrue(b"INVOICE" in pdf and b"/Logo Do" in pdf and rb"Total \(Euro\)" in pdf and b"900,00" in pdf)
+
+    def test_driver_pay_by_type_with_a_trip_split_over_two_months(self):
+        import billing, pay
+        with connect(self.database) as db:
+            ids = []
+            # One trip in January, one from 30 January to 2 February: by default only its January share counts.
+            for pickup,unload in (("2030-01-07T08:00","2030-01-07T15:00"),("2030-01-30T08:00","2030-02-02T10:00")):
+                order = app.create_order(db,self.manual_payload(pickup_at=pickup,unloading_arrive_at=unload,client_id=self.a,
+                                                                rate_basis="trip",rate=1000))
+                ids.append(order)
+            for seq in (1,2):
+                app.set_stop_status(db,{"order_id":ids[0],"seq":seq,"done_at":"2030-01-07T08:00" if seq==1 else "2030-01-07T15:00"})
+            january = pay.month_state(db,{"month":"2030-01"})
+            group = january["drivers"][0]
+            self.assertEqual(group["pay_type"],"autonomo_int")  # an autónomo on an international tractor
+            share = group["lines"][1]["pct"]
+            self.assertEqual(group["lines"][0]["pct"],100)
+            self.assertTrue(40 < share < 80, share)
+            self.assertEqual(group["pay"],round(1000+10*share,2))  # net route prices
+            pay.save_profile(db,{"driver_id":self.driver,"pay_type":"employee","pct":16})
+            self.assertEqual(pay.month_state(db,{"month":"2030-01"})["drivers"][0]["pay"],round((1000+10*share)*0.16,2))
+            pay.save_profile(db,{"driver_id":self.driver,"pay_type":"autonomo_local"})
+            self.assertEqual(pay.month_state(db,{"month":"2030-01"})["drivers"][0]["pay"],round((1000+10*share)*0.92-1000,2))
+            pay.save_profile(db,{"driver_id":self.driver,"pay_type":"employee","pct":16})
+            # The office counts 70% of the long trip in January.
+            with self.assertRaisesRegex(ValueError,"between 0 and 100"):
+                pay.set_line_pct(db,{"month":"2030-01","order_id":ids[1],"first":1,"pct":120})
+            pay.set_line_pct(db,{"month":"2030-01","order_id":ids[1],"first":1,"pct":70})
+            group = pay.month_state(db,{"month":"2030-01"})["drivers"][0]
+            self.assertEqual((group["counted"],group["pay"]),(1700.0,272.0))
+            closed = pay.close_month(db,{"month":"2030-01","driver_id":self.driver},"office")
+            self.assertEqual(pay.month_state(db,{"month":"2030-01"})["drivers"],[])
+            # February: the 30% left of the long trip.
+            february = pay.month_state(db,{"month":"2030-02"})["drivers"][0]
+            self.assertEqual([(l["number"] == app.item(db,"orders",ids[1])["number"],l["pct"],l["paid_pct"]) for l in february["lines"]],[(True,30,70)])
+            # Undo: everything of January is pending again, with the chosen 70%.
+            pay.cancel_settlement(db,{"id":closed["id"]})
+            self.assertEqual([l["pct"] for l in pay.month_state(db,{"month":"2030-01"})["drivers"][0]["lines"]],[100,70])
+
     def test_billing_pending_weight_price_invoice_and_cancel(self):
         import billing
         with connect(self.database) as db:

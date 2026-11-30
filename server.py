@@ -20,6 +20,7 @@ import assistant
 import autobackup
 import client
 import billing
+import pay
 import deca
 import driver
 import oauth
@@ -712,6 +713,16 @@ class Handler(BaseHTTPRequestHandler):
                     result = billing.save_issuer(db,data)
                 elif path == "/api/invoice-create":
                     result = billing.create_invoice(db,data,self.auth.user(self.headers.get("Cookie")) or "")
+                elif path == "/api/pay":
+                    result = pay.month_state(db,data)
+                elif path == "/api/pay-profile":
+                    result = pay.save_profile(db,data)
+                elif path == "/api/pay-pct":
+                    result = pay.set_line_pct(db,data)
+                elif path == "/api/pay-close":
+                    result = pay.close_month(db,data,self.auth.user(self.headers.get("Cookie")) or "")
+                elif path == "/api/pay-cancel":
+                    result = pay.cancel_settlement(db,data,self.auth.user(self.headers.get("Cookie")) or "")
                 elif path == "/api/invoice-cancel":
                     result = billing.cancel_invoice(db,data,self.auth.user(self.headers.get("Cookie")) or "")
                 elif path == "/api/truck-order":

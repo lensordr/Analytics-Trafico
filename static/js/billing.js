@@ -12,8 +12,8 @@ function billingView(){const head=heading('Billing','Delivered trips are Pending
   if(billingError)return head+`<div class="form-error">${esc(billingError)}</div>`;if(!billingData)return head+'<section class="panel loading">Loading billing…</section>';
   const pending=billingData.pending,trips=pending.reduce((n,g)=>n+g.lines.length,0),live=billingData.invoices.filter(i=>i.status!=='Cancelled');
   const tab=(k,label,n)=>`<button type="button" class="${billingTab===k?'selected':''}" data-bill="tab" data-tab="${k}">${label}${n!=null?` <b>${n}</b>`:''}</button>`;
-  return head+`<div class="view-toggle bill-tabs">${tab('pending','⏳ Pending',trips)}${tab('done','✓ Done · invoices',live.length)}${tab('issuers','🏷 Issuers',billingData.issuers.length)}</div>`
-    +(billingTab==='done'?invoicesPanel():billingTab==='issuers'?issuersPanel():pendingPanel());}
+  return head+`<div class="view-toggle bill-tabs">${tab('pending','⏳ Pending',trips)}${tab('done','✓ Done · invoices',live.length)}${tab('pay','💶 Driver pay')}${tab('issuers','🏷 Issuers',billingData.issuers.length)}</div>`
+    +(billingTab==='done'?invoicesPanel():billingTab==='issuers'?issuersPanel():billingTab==='pay'?payPanel():pendingPanel());}
 function pendingPanel(){const months=[...new Set(billingData.pending.map(g=>g.month))].sort().reverse(),q=billingQuery.trim().toLowerCase();
   const shown=billingData.pending.filter(g=>(!billingMonth||g.month===billingMonth)&&(!q||`${g.client} ${g.plate}`.toLowerCase().includes(q)));
   return `<section class="panel bill-filters"><div class="field"><label for="bill-month">Month</label><select id="bill-month" data-bill-filter="month"><option value="">All months</option>${months.map(m=>`<option value="${m}" ${m===billingMonth?'selected':''}>${monthLabel(m)}</option>`).join('')}</select></div>
@@ -40,14 +40,16 @@ async function saveBillLine(row){const data={order_id:Number(row.dataset.line)};
   const result=await api('/api/billing-line',data);for(const g of billingData.pending){const index=g.lines.findIndex(l=>l.order_id===data.order_id);if(index<0)continue;
     g.lines[index]=result.line;g.base=Math.round(g.lines.reduce((n,l)=>n+(l.amount||0),0)*100)/100;g.ready=!!g.client_id&&!g.lines.some(l=>l.missing.length);
     const card=row.closest('.bill-group');if(card)card.outerHTML=groupCard(g);}}
-function openInvoice(key){const g=billingData.pending.find(x=>x.key===key);if(!g)return;const issuer=issuerOf(g.issuer_id),today=dayOf(state.now);
+const REVERSE_CHARGE='Inversión del sujeto pasivo · Reverse charge (art. 196 Directiva 2006/112/CE).';
+function openInvoice(key){const g=billingData.pending.find(x=>x.key===key);if(!g)return;const issuer=issuerOf(g.issuer_id),today=dayOf(state.now),vat=Number(g.client_vat_pct??issuer.iva_pct);
   showModal('New invoice',`<form id="invoice-form" data-key="${esc(key)}">${errorBox}
   <p class="subtitle"><strong>${esc(g.client)}</strong> · ${esc(g.plate)} · ${monthLabel(g.month)} · ${g.lines.length} trip${g.lines.length>1?'s':''}<br>Issued by <strong>${esc(issuer.name)}</strong>${issuer.own?'':` · by ${esc(billingData.issuers.find(i=>i.own)?.name||'MalcomTrans')} on its behalf`} · series ${esc(issuer.series)}</p>
   ${!issuer.nif?notice(`Add the NIF of ${esc(issuer.name)} in Billing › Issuers before making the invoice.`,true):''}
   <div class="form-grid"><div class="field"><label for="inv-date">Invoice date</label><input id="inv-date" name="issue_date" type="date" required value="${today}"></div>
-  <div class="field"><label for="inv-iva">IVA %</label><input id="inv-iva" name="iva_pct" type="number" min="0" max="30" step="0.01" value="${issuer.iva_pct}"></div>
+  <div class="field"><label for="inv-due">Payment date (optional)</label><input id="inv-due" name="due_date" type="date"></div>
+  <div class="field"><label for="inv-iva">IVA</label><select id="inv-iva" name="iva_pct">${[...new Set([21,0,Number(issuer.iva_pct)])].map(v=>`<option value="${v}" ${v===vat?'selected':''}>${v}%${v===0?' · client in another EU country / exempt':''}</option>`).join('')}</select><small>${g.client_vat_pct!=null?'As on the last invoice of this client.':'Remembered for the next invoice of this client.'}</small></div>
   <div class="field"><label for="inv-irpf">IRPF retention %</label><input id="inv-irpf" name="irpf_pct" type="number" min="0" max="30" step="0.01" value="${issuer.irpf_pct}"></div>
-  <div class="field span-2"><label for="inv-notes">Note on the invoice (optional)</label><input id="inv-notes" name="notes" maxlength="500" placeholder="e.g. Operación no sujeta a IVA (art. 70 LIVA)"></div></div>
+  <div class="field span-2"><label for="inv-notes">Note on the invoice (optional)</label><input id="inv-notes" name="notes" maxlength="500" value="${vat===0?REVERSE_CHARGE:''}" placeholder="e.g. Operación no sujeta a IVA (art. 70 LIVA)"></div></div>
   <div class="bill-totals" id="inv-totals"></div>
   <div class="form-actions"><button type="button" class="btn" data-action="close">Cancel</button><button type="submit" class="btn primary">Create invoice</button></div></form>`,'BILLING');invoiceTotals();}
 function invoiceTotals(){const form=$('#invoice-form');if(!form)return;const g=billingData.pending.find(x=>x.key===form.dataset.key),base=g.base,iva=Math.round(base*Number(form.elements.iva_pct.value||0))/100,irpf=Math.round(base*Number(form.elements.irpf_pct.value||0))/100;
@@ -69,6 +71,7 @@ function openIssuer(id){const i=billingData.issuers.find(x=>x.id===Number(id))||
   ${i.own?'<input type="hidden" name="carrier" value="MalcomTrans">':`<div class="field"><label for="iss-carrier">Carrier on the orders</label><input id="iss-carrier" name="carrier" list="iss-carriers" required value="${esc(i.carrier||'')}"><datalist id="iss-carriers">${carriers.map(c=>`<option value="${esc(c)}">`).join('')}</datalist><small>As written on the drivers (Drivers & carriers).</small></div>`}
   ${f('Name on the invoice','name',i.name,'required maxlength="200"')}${f('NIF / CIF','nif',i.nif,'required maxlength="30"')}${f('Address','address',i.address,'maxlength="200"')}${f('Postal code','postal_code',i.postal_code,'maxlength="12"')}${f('City','city',i.city,'maxlength="120"')}${f('Country','country',i.country,'maxlength="60"')}${f('IBAN (for payment)','iban',i.iban,'maxlength="40"')}
   ${f('Invoice series','series',i.series,'required maxlength="12" placeholder="e.g. BA"')}${f('IVA %','iva_pct',i.iva_pct,'type="number" min="0" max="30" step="0.01"')}${f('IRPF retention %','irpf_pct',i.irpf_pct,'type="number" min="0" max="30" step="0.01"')}
+  <div class="span-2">${f('Footer · contact line','contact',i.contact,'maxlength="200" placeholder="phone · email · web"')}</div><div class="span-2">${f('Footer · registry / legal line','registry',i.registry,'maxlength="300"')}</div>
   </div><div class="form-actions"><button type="button" class="btn" data-action="close">Cancel</button><button type="submit" class="btn primary">Save</button></div></form>`,'BILLING');}
 document.addEventListener('click',async event=>{const el=event.target.closest?.('[data-bill]');if(!el)return;const what=el.dataset.bill;
   try{if(what==='tab'){billingTab=el.dataset.tab;render();}else if(what==='invoice')openInvoice(el.dataset.key);else if(what==='issuer')openIssuer(el.dataset.id);
@@ -77,7 +80,7 @@ document.addEventListener('click',async event=>{const el=event.target.closest?.(
 document.addEventListener('change',async event=>{const input=event.target;if(input.dataset?.billFilter){if(input.dataset.billFilter==='month')billingMonth=input.value;render();return;}
   if(!input.dataset?.billField)return;try{await saveBillLine(input.closest('[data-line]'));}catch(error){toast(error.message,true);}});
 document.addEventListener('input',event=>{const input=event.target;if(input.dataset?.billFilter==='q'){billingQuery=input.value;render();const el=$('#bill-q');if(el){el.focus();el.setSelectionRange(el.value.length,el.value.length);}return;}
-  if(input.closest?.('#invoice-form'))invoiceTotals();});
+  if(input.closest?.('#invoice-form')){if(input.name==='iva_pct'){const note=input.form.elements.notes;if(Number(input.value)===0&&!note.value)note.value=REVERSE_CHARGE;else if(Number(input.value)>0&&note.value===REVERSE_CHARGE)note.value='';}invoiceTotals();}});
 document.addEventListener('submit',async event=>{const form=event.target;const formId=form.getAttribute?.('id');if(!['invoice-form','issuer-form'].includes(formId))return;event.preventDefault();
   if(form._busy)return;form._busy=true;const button=$('[type=submit]',form);
   try{if(button)button.disabled=true;if(formId==='invoice-form'){const g=billingData.pending.find(x=>x.key===form.dataset.key),data=formObject(form);const result=await api('/api/invoice-create',{...data,order_ids:g.lines.map(l=>l.order_id)});

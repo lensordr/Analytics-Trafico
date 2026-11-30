@@ -355,3 +355,9 @@ tr.soon .service-bar{color:#f59e0b}tr.overdue .service-bar{color:#d92d20}
 /* Km per tractor of a trip with a parked trailer / tractor change */
 .part-km{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 10px}.part-km>div{flex:1;min-width:180px;border:1px solid #e3e8e1;border-radius:8px;padding:8px 10px;background:#f8faf7}
 .part-km small{color:#6b7766}.part-km span{display:block;font-size:13px;margin-top:2px}
+/* Billing › Driver pay */
+.pay-help{margin:0;flex:1;min-width:260px;align-self:center;font-size:13px}
+.pay-profile{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0 2px}.pay-profile select,.pay-profile input{width:auto;flex:none;padding:4px 6px;border:1px solid #cfd6cb;border-radius:6px;font:inherit;font-size:13px}
+.pay-profile label{display:flex;gap:4px;align-items:center;font-size:12px;color:#6b7766}.pay-profile input{width:80px}
+.bill-table input.chosen{border-color:#2f6b45;background:#eef6f0}.pay-title{margin:18px 0 8px;font-size:15px}
+.pay-lines summary{cursor:pointer;font-size:12px;color:#6b7766}.pay-lines small{display:block}

@@ -12,6 +12,7 @@ it; a cancelled invoice keeps its number and puts its trips back to Pending.
 """
 from datetime import date, datetime
 import json
+from pathlib import Path
 
 from common import item, text
 from orders import order_stop_rows, tractor_km
@@ -19,6 +20,10 @@ from deca import settings as company_settings, _pdf_text, _wrap
 from planner import UTC, ZONE, number, parse_time, stamp
 from tariffs import MIN_BILLED_KG
 
+OWN_CONTACT = "655208089 · administracion@malcomtrans.com · www.malcomtrans.com"
+OWN_REGISTRY = "Inscrita en el Registro Mercantil de Barcelona, en el tomo 45.298, folio 192, hoja B-483323."
+# Default note of a 0% IVA invoice to a client in another EU country (the client accounts for the IVA).
+REVERSE_CHARGE = "Inversión del sujeto pasivo · Reverse charge (art. 196 Directiva 2006/112/CE)."
 BASIS_LABEL = {"loading_t": "€/t cargada", "unloading_t": "€/t descargada", "trip": "€/viaje", "hour": "€/hora"}
 
 
@@ -30,8 +35,8 @@ def issuers(db):
     """Who can issue invoices: MalcomTrans itself (made on first use) and the autónomos set up for it."""
     if not db.execute("SELECT 1 FROM billing_issuers WHERE own=1").fetchone():
         company = company_settings(db)
-        db.execute("INSERT INTO billing_issuers (carrier, name, nif, series, own) VALUES ('MalcomTrans', ?, ?, 'MT', 1)",
-                   (company["carrier_name"] or "MalcomTrans", company["carrier_nif"]))
+        db.execute("INSERT INTO billing_issuers (carrier, name, nif, series, own, contact, registry) VALUES ('MalcomTrans', ?, ?, 'MT', 1, ?, ?)",
+                   (company["carrier_name"] or "MalcomTrans", company["carrier_nif"], OWN_CONTACT, OWN_REGISTRY))
     return [_issuer_row(row) for row in db.execute("SELECT * FROM billing_issuers ORDER BY own DESC, name COLLATE NOCASE")]
 
 
@@ -41,7 +46,8 @@ def save_issuer(db, data):
               "postal_code": text(data, "postal_code", False, 12), "city": text(data, "city", False, 120),
               "country": text(data, "country", False, 60) or "España", "iban": text(data, "iban", False, 40).upper(),
               "series": text(data, "series", True, 12).upper().replace(" ", ""),
-              "iva_pct": number(data, "iva_pct", 21, 0, 30), "irpf_pct": number(data, "irpf_pct", 0, 0, 30)}
+              "iva_pct": number(data, "iva_pct", 21, 0, 30), "irpf_pct": number(data, "irpf_pct", 0, 0, 30),
+              "contact": text(data, "contact", False, 200), "registry": text(data, "registry", False, 300)}
     if data.get("id"):
         current = _issuer(db, data["id"])
         if current["own"]:
@@ -95,7 +101,7 @@ def line_amount(line):
 def _lines(db, where, args=()):
     rows = db.execute(
         "SELECT o.*, f.city AS from_city, f.company AS from_company, d.city AS to_city, d.company AS to_company, "
-        "c.company AS client_name FROM orders o JOIN locations f ON f.id=o.loading_id JOIN locations d ON d.id=o.unloading_id "
+        "c.company AS client_name, c.vat_pct AS client_vat_pct FROM orders o JOIN locations f ON f.id=o.loading_id JOIN locations d ON d.id=o.unloading_id "
         f"LEFT JOIN locations c ON c.id=o.client_id WHERE {where} ORDER BY o.delivered_at, o.id", args).fetchall()
     materials = {}
     for stop in db.execute("SELECT order_id, material FROM order_stops WHERE kind='Loading' AND material!='' ORDER BY order_id, seq"):
@@ -114,7 +120,7 @@ def _lines(db, where, args=()):
                               "km": part["km"], "empty_km": part["empty_km"]})
         day = parse_time(o["delivered_at"] or o["unloading_at"]).astimezone(ZONE).date()
         line = {"order_id": o["id"], "number": o["number"], "day": day.isoformat(), "month": day.isoformat()[:7],
-                "client_id": o["client_id"], "client": o["client_name"] or "", "truck_id": o["truck_id"], "plate": o["plate"],
+                "client_id": o["client_id"], "client": o["client_name"] or "", "client_vat_pct": o["client_vat_pct"], "truck_id": o["truck_id"], "plate": o["plate"],
                 "carrier": o["carrier"], "from": f"{o['from_company']} ({o['from_city']})", "to": f"{o['to_company']} ({o['to_city']})",
                 "reference": o.get("reference") or "", "unload_reference": o.get("unload_reference") or "",
                 "km": o["bill_km"] if o["bill_km"] is not None else round(o["distance_km"] or 0),
@@ -138,7 +144,8 @@ def billing_state(db, data=None):
         key = (line["client_id"] or 0, line["truck_id"], line["month"], issuer["id"])
         group = groups.setdefault(key, {"key": "-".join(map(str, key)), "client_id": line["client_id"], "client": line["client"],
                                         "truck_id": line["truck_id"], "plate": line["plate"], "month": line["month"],
-                                        "issuer_id": issuer["id"], "lines": []})
+                                        "issuer_id": issuer["id"], "client_vat_pct": line["client_vat_pct"],
+                                        "lines": []})
         group["lines"].append(line)
     for group in groups.values():
         group["base"] = round(sum(l["amount"] or 0 for l in group["lines"]), 2)
@@ -201,7 +208,15 @@ def create_invoice(db, data, user=""):
         issue_day = date.fromisoformat(issue_day).isoformat()
     except ValueError:
         raise ValueError("Invoice date: use the format YYYY-MM-DD.") from None
-    iva_pct = number(data, "iva_pct", issuer["iva_pct"], 0, 30)
+    due_day = str(data.get("due_date") or "")[:10] or None
+    if due_day:
+        try:
+            due_day = date.fromisoformat(due_day).isoformat()
+        except ValueError:
+            raise ValueError("Payment date: use the format YYYY-MM-DD.") from None
+        if due_day < issue_day:
+            raise ValueError("The payment date cannot be before the invoice date.")
+    iva_pct = number(data, "iva_pct", client.get("vat_pct") if client.get("vat_pct") is not None else issuer["iva_pct"], 0, 30)
     irpf_pct = number(data, "irpf_pct", issuer["irpf_pct"], 0, 30)
     year = issue_day[:4]
     seq = (db.execute("SELECT max(seq) FROM invoices WHERE issuer_id=? AND year=?", (issuer["id"], year)).fetchone()[0] or 0) + 1
@@ -209,20 +224,23 @@ def create_invoice(db, data, user=""):
     base = _money(sum(line["amount"] for line in lines))
     iva, irpf = _money(base * iva_pct / 100), _money(base * irpf_pct / 100)
     total = _money(base + iva - irpf)
-    issuer_data = {k: issuer[k] for k in ("name", "nif", "address", "postal_code", "city", "country", "iban", "own")}
+    issuer_data = {k: issuer[k] for k in ("name", "nif", "address", "postal_code", "city", "country", "iban", "own",
+                                          "contact", "registry")}
     if not issuer["own"]:
         issuer_data["on_behalf_by"] = {"name": own["name"], "nif": own["nif"]}
     client_data = {k: client.get(k) or "" for k in ("company", "nif", "address", "postal_code", "city", "country")}
     printed = [{k: line[k] for k in ("number", "day", "from", "to", "reference", "unload_reference", "km", "material",
-                                     "weight_kg", "basis", "rate", "amount")} for line in lines]
+                                     "weight_kg", "basis", "rate", "amount", "amount_manual")} for line in lines]
     cursor = db.execute(
         "INSERT INTO invoices (issuer_id, series, year, seq, number, issue_date, month, client_id, client, truck_id, plate, "
-        "base, iva_pct, iva, irpf_pct, irpf, total, notes, lines, issuer_data, client_data, status, created_at, created_by) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Issued',?,?)",
+        "base, iva_pct, iva, irpf_pct, irpf, total, notes, lines, issuer_data, client_data, status, created_at, created_by, due_date) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Issued',?,?,?)",
         (issuer["id"], issuer["series"], year, seq, invoice_number, issue_day, month, client_id, client["company"], truck_id,
          lines[0]["plate"], base, iva_pct, iva, irpf_pct, irpf, total, text(data, "notes", False, 500), json.dumps(printed),
-         json.dumps(issuer_data), json.dumps(client_data), stamp(datetime.now(UTC)), user))
+         json.dumps(issuer_data), json.dumps(client_data), stamp(datetime.now(UTC)), user, due_day))
     invoice_id = cursor.lastrowid
+    # The client's next invoice offers the same IVA (e.g. 0% for a client in another EU country).
+    db.execute("UPDATE locations SET vat_pct=? WHERE id=?", (iva_pct, client_id))
     db.execute(f"UPDATE orders SET invoice_id=? WHERE id IN ({','.join('?' * len(ids))})", (invoice_id, *ids))
     return {"id": invoice_id, "number": invoice_number,
             "message": f"Invoice {invoice_number} made: {len(ids)} trip{'s' if len(ids) > 1 else ''}, total {total:.2f} €."}
@@ -263,104 +281,204 @@ def _day(value):
     return f"{value[8:10]}/{value[5:7]}/{value[:4]}"
 
 
+# Helvetica / Helvetica-Bold character widths (1/1000 em) for ASCII 32..126, to right-align and wrap text by width.
+_W_REGULAR = [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278] + [556] * 10 + [
+    278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667,
+    778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556,
+    556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584]
+_W_BOLD = [278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278] + [556] * 10 + [
+    333, 333, 584, 584, 584, 611, 975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778, 667,
+    778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333, 278, 333, 584, 556, 333, 556, 611, 556, 611, 556, 333, 611,
+    611, 278, 278, 556, 278, 889, 611, 611, 611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584]
+_ACCENTED = str.maketrans("áàâäãåéèêëíìîïóòôöõúùûüñçÁÀÂÄÃÅÉÈÊËÍÌÎÏÓÒÔÖÕÚÙÛÜÑÇ",
+                          "aaaaaaeeeeiiiiooooouuuuncAAAAAAEEEEIIIIOOOOOUUUUNC")
+RED, GRAY = b"0.753 0.314 0.302", b"0.898"
+ASSETS = Path(__file__).parent / "assets"
+
+
+def _width(value, font, size):
+    table = _W_BOLD if font == b"F2" else _W_REGULAR
+    return sum(table[ord(c) - 32] if 32 <= ord(c) <= 126 else 556 for c in str(value).translate(_ACCENTED)) * size / 1000
+
+
+def _wrap_width(value, font, size, width):
+    words, lines, line = str(value).split(), [], ""
+    for word in words:
+        candidate = f"{line} {word}" if line else word
+        if line and _width(candidate, font, size) > width:
+            lines.append(line)
+            line = word
+        else:
+            line = candidate
+    return lines + [line] if line else [""]
+
+
+def _num(value, decimals=2):
+    whole, cents = f"{value:,.{decimals}f}".split(".")
+    return whole.replace(",", ".") + "," + cents
+
+
+def _money_text(value):
+    return _num(value) + "€"
+
+
+def _quantity(line):
+    """Quantity and unit price of a trip line: billed tonnes × €/t, else 1 trip × its total."""
+    if line.get("amount_manual") is None and line.get("basis") in ("loading_t", "unloading_t") and line.get("weight_kg"):
+        return f"{_num(max(line['weight_kg'], MIN_BILLED_KG) / 1000, 3)} t", line["rate"]
+    return "1", line["amount"]
+
+
 def invoice_pdf(db, invoice_id):
-    """(file name, PDF) of an invoice, from its own copy of the data."""
+    """(file name, PDF) of an invoice, from its own copy of the data, laid out like the Malcom Trans template."""
     inv = _invoice(db, invoice_id)
     issuer, client, lines = json.loads(inv["issuer_data"]), json.loads(inv["client_data"]), json.loads(inv["lines"])
+    logo = bool(issuer.get("own")) and (ASSETS / "invoice_logo_rgb.zz").exists()
     pages, ops = [], []
-    W = 595.28
+    L, R = 57, 538  # page margins (points)
 
-    def text(font, size, x, y, value, right=False):
+    def text(font, size, x, y, value, right=False, color=None):
         value = str(value)
         if right:
-            x -= len(value) * size * (0.53 if font == b"F2" else 0.5)
-        ops.append(b"BT /%s %d Tf %.2f %.2f Td (%s) Tj ET" % (font, size, x, y, _pdf_text(value)))
+            x -= _width(value, font, size)
+        ops.append(b"BT %s/%s %.1f Tf %.2f %.2f Td (%s) Tj ET%s" % (
+            b"%s rg " % color if color else b"", font, size, x, y, _pdf_text(value), b" 0 g" if color else b""))
 
-    def party(x, y, title, data, name_key):
-        text(b"F2", 8, x, y, title)
-        rows = [data.get(name_key, ""), f"NIF: {data.get('nif', '')}", data.get("address", ""),
-                " ".join(p for p in (data.get("postal_code", ""), data.get("city", "")) if p), data.get("country", "")]
-        for index, value in enumerate(r for r in rows if r):
-            text(b"F2" if index == 0 else b"F1", 10 if index == 0 else 9, x, y - 14 - index * 12, value)
+    def rule(x1, y, x2, gray=b"0.85", width=0.6):
+        ops.append(b"%s G %.2f w %.2f %.2f m %.2f %.2f l S 0 G" % (gray, width, x1, y, x2, y))
 
-    def header():
-        text(b"F2", 18, 50, 795, "FACTURA" + (" (ANULADA)" if inv["status"] == "Cancelled" else ""))
-        text(b"F1", 10, 50, 778, f"Nº {inv['number']}   ·   Fecha: {_day(inv['issue_date'])}   ·   Vehículo: {inv['plate']}")
-        party(50, 750, "EMISOR", issuer, "name")
-        party(320, 750, "CLIENTE", client, "company")
+    def band(y, height):
+        ops.append(b"%s g %.2f %.2f %.2f %.2f re f 0 g" % (GRAY, L, y, R - L, height))
+        rule(L, y + height, R, b"0.7")
+        rule(L, y, R, b"0.7")
 
-    def table_head(y):
-        ops.append(b"0.93 g 50 %.2f 495 16 re f 0 g" % (y - 4))
-        for x, label, right in ((54, "Fecha", False), (104, "Descripción", False), (336, "Km", True), (396, "Peso", True),
-                                (482, "Precio", True), (541, "Importe", True)):
-            text(b"F2", 8, x, y, label, right)
-        return y - 18
+    def header(page):
+        if logo:
+            ops.append(b"q 149 0 0 30.8 61 779 cm /Logo Do Q")
+        else:
+            text(b"F2", 16, L, 790, issuer.get("name", ""))
+        text(b"F2", 12, R, 797, "INVOICE" + (" (CANCELLED)" if inv["status"] == "Cancelled" else ""), True, RED)
+        rule(275, 789, R)
+        rule(275, 772, R)
+        text(b"F1", 9.5, 281, 777, f"Date: {_day(inv['issue_date'])}")
+        text(b"F1", 9.5, 386, 777, f"Invoice number: {inv['number']}")
+        y = 758
+        text(b"F2", 7.5, L, y, issuer.get("name", ""))
+        for row in (issuer.get("nif", ""), issuer.get("address", ""),
+                    " ".join(p for p in (issuer.get("postal_code", ""), issuer.get("city", ""), issuer.get("country", "")) if p)):
+            if row:
+                y -= 13.5
+                text(b"F1", 7.5, L, y, row)
+        ops.append(b"0 G 0.6 w 275 681 %.2f 80 re S" % (R - 275))
+        text(b"F2", 7.5, 281, 750, "CUSTOMER")
+        rule(275, 741, R, b"0")
+        y = 730
+        rows = (client.get("company", ""), f"NIF: {client['nif']}" if client.get("nif") else "", client.get("address", ""),
+                " ".join(p for p in (client.get("postal_code", ""), client.get("city", ""), client.get("country", "")) if p))
+        for index, row in enumerate(rows):
+            font = b"F2" if index == 0 else b"F1"
+            for part in (_wrap_width(row, font, 8, R - 287)[:2] if row else []):
+                text(font, 8, 281, y, part)
+                y -= 11
+        text(b"F1", 9.5, L, 580, f"Page: {page}")
+        band(548, 22)
+        for x, label, right in ((61, "Line", False), (349, "Quantity", True), (452, "Precio unitario", True),
+                                (536, "Precio sin IVA", True)):
+            text(b"F2", 8.5, x, 556, label, right, RED)
+        return 532
 
-    header()
-    y = table_head(660)
-    for line in lines:
-        rate = f"{line['rate']:.2f} {BASIS_LABEL.get(line['basis'], '')}".replace(".", ",") if line.get("rate") is not None else ""
-        description = [f"Transporte {line['from']} → {line['to']}"]
+    def footer():
+        if issuer.get("contact"):
+            contact = issuer["contact"]
+            text(b"F1", 6.5, (595.28 - _width(contact, b"F1", 6.5)) / 2, 86, contact)
+        if issuer.get("registry"):
+            text(b"F1", 6, 61, 66, issuer["registry"])
+
+    def new_page():
+        nonlocal ops, page
+        footer()
+        pages.append(ops)
+        ops, page = [], page + 1
+        return header(page)
+
+    page_has_lines = lambda y: y < 532
+    page = 1
+    y = header(page)
+    for index, line in enumerate(lines):
+        quantity, unit = _quantity(line)
+        title = f"{_day(line['day'])} · Transporte {line['from']} → {line['to']}"
         details = " · ".join(p for p in (line.get("material"), f"Ref. {line['reference']}" if line.get("reference") else "",
-                                         line["number"]) if p)
-        wrapped = _wrap(description[0], 46) + _wrap(details, 54)
-        if y - 12 * len(wrapped) < 150:
-            pages.append(ops)
-            ops = []
-            header()
-            y = table_head(660)
-        text(b"F1", 8, 54, y, _day(line["day"]))
-        first = len(_wrap(description[0], 46))
-        for index, part in enumerate(wrapped):
-            text(b"F1", 8 if index < first else 7, 104, y - index * 11, part)
-        text(b"F1", 8, 336, y, f"{line['km']:.0f}" if line.get("km") else "", True)
-        text(b"F1", 8, 396, y, _kg(line.get("weight_kg")), True)
-        text(b"F1", 7, 482, y, rate, True)
-        text(b"F1", 8, 541, y, _eur(line["amount"]), True)
-        y -= 11 * len(wrapped) + 7
-        ops.append(b"0.85 G 0.4 w 50 %.2f m 545 %.2f l S 0 G" % (y + 4, y + 4))
-    y -= 10
-    totals = [("Base imponible", inv["base"]), (f"IVA {inv['iva_pct']:g}%", inv["iva"])]
-    if inv["irpf_pct"]:
-        totals.append((f"Retención IRPF {inv['irpf_pct']:g}%", -inv["irpf"]))
-    for label, value in totals:
-        text(b"F1", 9, 440, y, label, True)
-        text(b"F1", 9, 541, y, _eur(value), True)
-        y -= 14
-    ops.append(b"0.6 w 330 %.2f m 545 %.2f l S" % (y + 9, y + 9))
-    text(b"F2", 11, 440, y - 4, "TOTAL", True)
-    text(b"F2", 11, 541, y - 4, _eur(inv["total"]), True)
-    y -= 34
+                                         f"Ref. descarga {line['unload_reference']}" if line.get("unload_reference") else "",
+                                         f"{line['km']:.0f} km" if line.get("km") else "", line["number"]) if p)
+        wrapped = [(8, part) for part in _wrap_width(title, b"F1", 8, 250)] + \
+                  [(7, part) for part in _wrap_width(details, b"F1", 7, 250)]
+        height = 11 * len(wrapped) + 6
+        # The totals need the bottom of the last page: a last line that would end there goes to a new page with them.
+        if y - height < 120 or (index == len(lines) - 1 and y - height < 300 and page_has_lines(y)):
+            y = new_page()
+        for row, (size, part) in enumerate(wrapped):
+            text(b"F1", size, 61, y - row * 11, part)
+        text(b"F1", 8, 349, y, quantity, True)
+        text(b"F1", 8, 452, y, _money_text(unit) if unit is not None else "", True)
+        text(b"F1", 8, 536, y, _money_text(line["amount"]), True)
+        y -= height
+        rule(L, y + 9, R, b"0.9", 0.4)
     notes = []
-    if issuer.get("iban"):
-        notes.append(f"Forma de pago: transferencia bancaria · IBAN {issuer['iban']}")
     if issuer.get("on_behalf_by"):
         by = issuer["on_behalf_by"]
-        notes.append(f"Factura expedida por {by['name']} (NIF {by['nif']}) en nombre y por cuenta de {issuer['name']} (NIF {issuer['nif']}).")
+        notes.append(f"Factura expedida por {by['name']} (NIF {by['nif']}) en nombre y por cuenta de {issuer['name']} "
+                     f"(NIF {issuer['nif']}).")
     if inv.get("notes"):
         notes.append(inv["notes"])
-    for note in notes:
-        for part in _wrap(note, 100):
-            text(b"F1", 8, 50, y, part)
-            y -= 11
-        y -= 3
+    note_rows = [part for note in notes for part in _wrap_width(note, b"F1", 7.5, R - L)][:4]
+    # Totals and payment sit at the bottom of the last page, as on the template.
+    if y < 300:
+        new_page()
+    y = 273
+    totals = [(f"Tax base VAT {_num(inv['iva_pct'])} %", inv["base"]), (f"Quote VAT {_num(inv['iva_pct'])} %", inv["iva"])]
+    if inv["irpf_pct"]:
+        totals.append((f"Retención IRPF {_num(inv['irpf_pct'])} %", -inv["irpf"]))
+    for label, value in totals:
+        text(b"F1", 7.5, 433, y, label, True)
+        text(b"F1", 7.5, 538, y, _money_text(value), True)
+        y -= 16
+    text(b"F2", 15, 430, y - 12, "Total (Euro)", True)
+    text(b"F2", 15, 538, y - 12, _money_text(inv["total"]), True)
+    text(b"F2", 9.5, L, 215 - (16 if inv["irpf_pct"] else 0), "Date of payment")
+    top = 181 - (16 if inv["irpf_pct"] else 0)
+    band(top, 22)
+    for x, label in ((71, "Date"), (137, "Amount"), (207, "Payment by")):
+        text(b"F2", 8.5, x, top + 8, label, color=RED)
+    text(b"F1", 8, 66, top - 11, _day(inv["due_date"]) if inv.get("due_date") else "")
+    text(b"F1", 8, 132, top - 11, _money_text(inv["total"]))
+    text(b"F1", 8, 207, top - 11, f"Bank transfer IBAN: {issuer.get('iban', '')}")
+    y = top - 32
+    for part in note_rows:
+        text(b"F1", 7.5, L, y, part)
+        y -= 10
+    footer()
     pages.append(ops)
 
-    fonts = b"<< /F1 %d 0 R /F2 %d 0 R >>"
     count = len(pages)
-    font_regular, font_bold = 3 + 2 * count, 4 + 2 * count
+    first_page = 5 if logo else 3
+    font_regular, font_bold = first_page + 2 * count, first_page + 1 + 2 * count
     objects = [b"<< /Type /Catalog /Pages 2 0 R >>",
-               b"<< /Type /Pages /Kids [%s] /Count %d >>" % (b" ".join(b"%d 0 R" % (3 + 2 * i) for i in range(count)), count)]
+               b"<< /Type /Pages /Kids [%s] /Count %d >>" % (b" ".join(b"%d 0 R" % (first_page + 2 * i) for i in range(count)), count)]
+    if logo:
+        alpha, rgb = (ASSETS / "invoice_logo_alpha.zz").read_bytes(), (ASSETS / "invoice_logo_rgb.zz").read_bytes()
+        objects.append(b"<< /Type /XObject /Subtype /Image /Width 2000 /Height 413 /BitsPerComponent 8 /ColorSpace /DeviceGray "
+                       b"/Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream" % (len(alpha), alpha))
+        objects.append(b"<< /Type /XObject /Subtype /Image /Width 2000 /Height 413 /BitsPerComponent 8 /ColorSpace /DeviceRGB "
+                       b"/SMask 3 0 R /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream" % (len(rgb), rgb))
+    resources = b"/Font << /F1 %d 0 R /F2 %d 0 R >>%s" % (font_regular, font_bold, b" /XObject << /Logo 4 0 R >>" if logo else b"")
     for index, page_ops in enumerate(pages):
-        if count > 1:
-            page_ops = page_ops + [b"BT /F1 7 Tf 500 30 Td (%s) Tj ET" % _pdf_text(f"Página {index + 1} de {count}")]
         content = b"\n".join(page_ops)
-        objects.append(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font %s >> /Contents %d 0 R >>"
-                       % (fonts % (font_regular, font_bold), 4 + 2 * index))
+        objects.append(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << %s >> /Contents %d 0 R >>"
+                       % (resources, first_page + 1 + 2 * index))
         objects.append(b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content))
     objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
     objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
-    objects.append(b"<< /Title (%s) /Producer (MalcomTrans) >>" % _pdf_text("Factura " + inv["number"]))
+    objects.append(b"<< /Title (%s) /Producer (MalcomTrans) >>" % _pdf_text("Invoice " + inv["number"]))
     out, offsets = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"), []
     for index, body in enumerate(objects, start=1):
         offsets.append(len(out))
