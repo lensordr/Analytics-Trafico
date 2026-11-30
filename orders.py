@@ -217,7 +217,20 @@ def build_plan(db, data, create=False):
             moment += timedelta(hours=leg["driving_hours"] + stop["handling_hours"])
         source = "HERE truck"
     elif mode == "manual":
-        legs = [stop["leg"] for stop in stops[1:]]
+        for previous, stop in zip(stops, stops[1:]):
+            km, hours = stop["leg"]
+            # A leg left empty between two different places is not 0 km: fill it so the km totals stay right.
+            if km <= 0:
+                route_truck = {**truck, "trailer": previous["trailer"]["plate"] if previous["trailer"] else ""}
+                filled = missing_leg(previous["location"], stop["location"], route_truck)
+                if filled:
+                    # With manual times the hours stay as typed: arrival times come from the dispatcher, not a guess.
+                    km = filled[0]
+                    if hours <= 0 and order_timing(data) != "manual":
+                        hours = filled[1]
+                    notices.append(f'{previous["location"]["city"]} → {stop["location"]["city"]}: no km entered, '
+                                   f'{filled[2]} used ({km:g} km).')
+            legs.append((km, hours))
         source = "Manual"
     else:
         raise ValueError("Unknown route mode.")
@@ -309,6 +322,24 @@ def empty_leg(db, truck, pickup, destination, exclude=0):
             pass
     km = round(air * ROAD_FACTOR, 1)
     return {**result, "km": km, "hours": round(km / EMPTY_SPEED, 2), "source": "estimate"}
+
+
+def missing_leg(origin, destination, truck):
+    """Km and hours of a leg the dispatcher left empty: HERE truck route when configured, otherwise the straight line
+    × 1.25. None when both stops are the same place (or within 1 km) or a place has no coordinates."""
+    if origin["id"] == destination["id"]:
+        return None
+    air = routing.air_distance(origin, destination)
+    if air is None or air < 1:
+        return None
+    if routing.configured():
+        try:
+            leg = routing.truck_route(origin, destination, truck, "any")
+            return leg["distance_km"], leg["driving_hours"], "HERE truck route"
+        except ValueError:
+            pass
+    km = round(air * ROAD_FACTOR, 1)
+    return km, round(km / EMPTY_SPEED, 2), "straight-line estimate"
 
 
 def trailer_spans(db):
@@ -545,8 +576,108 @@ def assign_tractor(db, data):
         # Already left there: the new tractor takes it now.
         plates = {row["id"]: row["plate"] for row in db.execute("SELECT id, plate FROM trailers")}
         attach_trailer(db, truck["id"], trailer_at(order, stops, stop["seq"]), plates)
+    # Empty km of the new tractor to reach the trailer (counted for that tractor, like the first one's empty km).
+    route = json.loads(order["route_details"] or "{}")
+    relay_empty = route.setdefault("relay_empty", {})
+    relay_empty.pop(str(stop["seq"]), None)
+    if truck:
+        location = item(db, "locations", stop["location_id"])
+        empty = empty_leg(db, truck, parse_time(stop["done_at"] or stop["planned_at"]), location, order["id"])
+        if empty:
+            relay_empty[str(stop["seq"])] = empty
+    db.execute("UPDATE orders SET route_details=? WHERE id=?", (json.dumps(route), order["id"]))
     place = item(db, "locations", stop["location_id"])["city"]
     return {"message": f"{truck['plate'] if truck else 'No tractor'} takes the trailer in {place}."}
+
+
+def park_after_stop(db, data):
+    """🅿 Parked: after stop `seq` the loaded trailer is left at a place (that stop's place, or another one such as the
+    base) and waits there, pending to unload, until another tractor takes it to the next stops. A tractor change with
+    no tractor yet is added to the order. When stop `seq` is already confirmed the trailer is parked now (at `done_at`):
+    it is taken off the tractor and the first tractor is free from there."""
+    order = item(db, "orders", data.get("order_id"))
+    if order["status"] in ("Cancelled", "Completed"):
+        raise ValueError(f"This order is {order['status'].lower()}.")
+    stops = order_stop_rows(db, order["id"])
+    try:
+        seq = int(data.get("seq"))
+        stop = next(s for s in stops if s["seq"] == seq)
+    except (TypeError, ValueError, StopIteration):
+        raise ValueError("Choose a valid stop.") from None
+    after = [s for s in stops if s["seq"] > seq]
+    if not after:
+        raise ValueError("The trailer is parked before the final unloading, not after it.")
+    if stop["kind"] == "Tractor change" or after[0]["kind"] == "Tractor change":
+        raise ValueError("The trailer is already left here for another tractor.")
+    if after[0]["status"] == "Done":
+        raise ValueError("Later stops are already confirmed. Undo them first.")
+    if not order["trailer_id"] and not trailer_at(order, stops, seq + 1):
+        raise ValueError("This order has no trailer to park.")
+    here = item(db, "locations", stop["location_id"])
+    place = item(db, "locations", data["location_id"]) if data.get("location_id") else here
+    truck_id = segment_truck(order, stops, seq)
+    if not truck_id:
+        raise ValueError("No tractor has the trailer at this stop yet: choose it first.")
+    truck = item(db, "trucks", truck_id)
+    nxt = item(db, "locations", after[0]["location_id"])
+    # Km: to the parking place (0 when it is this stop's place), and from it to the next stop.
+    to_park = missing_leg(here, place, truck) or (0, 0, "")
+    from_park = (missing_leg(place, nxt, truck) or (0, 0, "")) if place["id"] != here["id"] else None
+    left = parse_time(stop["done_at"] or stop["planned_end_at"]) + timedelta(hours=to_park[1])
+    confirm = stop["status"] == "Done"
+    at = None
+    if confirm:
+        at = parse_time(data["done_at"]) if data.get("done_at") else datetime.now(UTC).replace(second=0, microsecond=0)
+        if at < parse_time(stop["done_at"]):
+            raise ValueError("The parking time cannot be before the stop it follows.")
+        left = at
+    begin_write(db)
+    # Make room for the new stop (seq is unique per order: shift through negative numbers).
+    db.execute("UPDATE order_stops SET seq=-(seq+1) WHERE order_id=? AND seq>?", (order["id"], seq))
+    db.execute("UPDATE order_stops SET seq=-seq WHERE order_id=? AND seq<0", (order["id"],))
+    db.execute("""INSERT INTO order_stops (order_id, seq, kind, location_id, planned_at, planned_end_at, handling_hours,
+            leg_km, leg_hours, status, done_at, driver_done_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+               (order["id"], seq + 1, "Tractor change", place["id"], stamp(left), stamp(left + timedelta(minutes=15)),
+                0.25, to_park[0], to_park[1], "Done" if confirm else "Planned", stamp(at) if at else None,
+                stamp(at) if at else None))
+    if from_park:
+        db.execute("UPDATE order_stops SET leg_km=?, leg_hours=? WHERE order_id=? AND seq=?",
+                   (from_park[0], from_park[1], order["id"], seq + 2))
+    route = json.loads(order["route_details"] or "{}")
+    legs = [dict(row) for row in db.execute(
+        "SELECT s.leg_km, s.leg_hours, l.city FROM order_stops s JOIN locations l ON l.id=s.location_id "
+        "WHERE s.order_id=? ORDER BY s.seq", (order["id"],))]
+    route["legs"] = [{"from": a["city"], "to": b["city"], "distance_km": b["leg_km"], "driving_hours": b["leg_hours"]}
+                     for a, b in zip(legs, legs[1:])]
+    route["distance_km"] = round(sum(b["leg_km"] for b in legs[1:]), 1)
+    route["driving_hours"] = round(sum(b["leg_hours"] for b in legs[1:]), 4)
+    plan = json.loads(order["plan"] or "{}")
+    if isinstance(plan.get("stops"), list) and len(plan["stops"]) >= seq:
+        plan["stops"].insert(seq, {"arrival_at": stamp(left), "start_at": stamp(left), "end_at": stamp(left), "next_day": False,
+                                   "estimated": not confirm})
+    db.execute("UPDATE orders SET distance_km=?, driving_hours=?, route_details=?, plan=? WHERE id=?",
+               (route["distance_km"], route["driving_hours"], json.dumps(route), json.dumps(plan), order["id"]))
+    if confirm:
+        trailer_now = trailer_at(order, order_stop_rows(db, order["id"]), seq + 1)
+        park_trailer(db, trailer_now, place["id"], stamp(at))
+        db.execute("UPDATE trucks SET trailer_id=NULL, trailer='' WHERE trailer_id=?", (trailer_now,))
+        return {"message": f"Trailer parked in {place['city']}: {truck['plate']} is free. "
+                           "Choose the tractor that takes it to the unloading."}
+    return {"message": f"The trailer will be parked in {place['city']} after this stop; choose the tractor that takes it on."}
+
+
+def tractor_km(order, stops, route=None):
+    """Loaded km of each tractor part (a trailer left for another tractor splits the order), plus the empty km of a
+    later tractor to reach the trailer when known: [{truck_id, driver_id, first, last, km, empty_km}]."""
+    route = route or {}
+    relay_empty = route.get("relay_empty") or {}
+    result = []
+    for truck, driver, _, _, first, last in tractor_segments(order, stops):
+        km = sum(s["leg_km"] or 0 for s in stops if first < s["seq"] <= last)
+        empty = (route.get("empty") or {}).get("km") if first == 1 else (relay_empty.get(str(first)) or {}).get("km")
+        result.append({"truck_id": truck, "driver_id": driver, "first": first, "last": last, "km": round(km, 1),
+                       "empty_km": empty})
+    return result
 
 
 def set_stop_status(db, data):

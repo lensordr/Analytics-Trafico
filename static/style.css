@@ -352,3 +352,6 @@ tr.soon .service-bar{color:#f59e0b}tr.overdue .service-bar{color:#d92d20}
 .bill-table .bill-material{min-width:80px}.bill-table td:nth-child(2){min-width:180px}.bill-table input.need{border-color:#e0a000;background:#fff8e1}.bill-table tr.cancelled td{color:#8a9585;text-decoration:line-through}
 .bill-table tr.cancelled td.bill-actions{text-decoration:none}.bill-actions{white-space:nowrap}.bill-actions .btn{margin-left:4px}
 .bill-totals{margin:14px 0;border-top:1px solid #e3e8e1;padding-top:10px}.bill-totals div{display:flex;justify-content:space-between;padding:3px 0}.bill-totals .grand{font-size:17px;border-top:1px solid #e3e8e1;margin-top:6px;padding-top:8px}
+/* Km per tractor of a trip with a parked trailer / tractor change */
+.part-km{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 10px}.part-km>div{flex:1;min-width:180px;border:1px solid #e3e8e1;border-radius:8px;padding:8px 10px;background:#f8faf7}
+.part-km small{color:#6b7766}.part-km span{display:block;font-size:13px;margin-top:2px}

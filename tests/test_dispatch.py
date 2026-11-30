@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from unittest.mock import patch
@@ -711,6 +712,68 @@ class DispatchTests(unittest.TestCase):
             self.assertTrue(app.order_overlaps(db,again))
             self.assertTrue(first)
 
+    def test_parked_trailer_waits_for_another_tractor_with_km_per_tractor(self):
+        import billing
+        from orders import tractor_km
+        with connect(self.database) as db:
+            base = self.add_location(db,"Base",41.65,-0.88)
+            second_driver = app.save_master(db,"drivers",{"name":"Second Driver","carrier":"Malcom Trans"})
+            second = app.save_master(db,"trucks",{"plate":"RELAY-2","trailer":"","driver_id":second_driver,"operation":"International"})
+            order = app.create_order(db,self.manual_payload(trailer_id=self.trailer,unloading_arrive_at="2030-01-09T10:00"))
+            app.set_stop_status(db,{"order_id":order,"seq":1,"done_at":"2030-01-07T09:00"})
+        with connect(self.database) as db:
+            with self.assertRaisesRegex(ValueError,"before the final unloading"):
+                app.park_after_stop(db,{"order_id":order,"seq":2})
+            with self.assertRaisesRegex(ValueError,"before the stop"):
+                app.park_after_stop(db,{"order_id":order,"seq":1,"location_id":base,"done_at":"2030-01-07T08:30"})
+        with connect(self.database) as db:
+            result = app.park_after_stop(db,{"order_id":order,"seq":1,"location_id":base,"done_at":"2030-01-07T15:00"})
+            self.assertIn("parked in Base",result["message"])
+        with connect(self.database) as db:
+            stops = app.order_stop_rows(db,order)
+            self.assertEqual([(s["seq"],s["kind"],s["status"]) for s in stops],
+                             [(1,"Loading","Done"),(2,"Tractor change","Done"),(3,"Unloading","Planned")])
+            self.assertGreater(stops[1]["leg_km"],0)
+            self.assertGreater(stops[2]["leg_km"],0)
+            trailer = app.item(db,"trailers",self.trailer)
+            self.assertEqual(trailer["parked_location_id"],base)
+            self.assertIsNone(app.item(db,"trucks",self.truck)["trailer_id"])
+            o = app.item(db,"orders",order)
+            self.assertEqual(o["status"],"In transit")
+            self.assertAlmostEqual(o["distance_km"],stops[1]["leg_km"]+stops[2]["leg_km"],places=1)
+            with self.assertRaisesRegex(ValueError,"already left here"):
+                app.park_after_stop(db,{"order_id":order,"seq":1})
+        with connect(self.database) as db:
+            app.assign_tractor(db,{"order_id":order,"seq":2,"truck_id":second})
+        with connect(self.database) as db:
+            o = app.item(db,"orders",order)
+            stops = app.order_stop_rows(db,order)
+            parts = tractor_km(o,stops,json.loads(o["route_details"]))
+            self.assertEqual([(p["truck_id"],p["km"]) for p in parts],
+                             [(self.truck,stops[1]["leg_km"]),(second,stops[2]["leg_km"])])
+            self.assertEqual(app.item(db,"trucks",second)["trailer_id"],self.trailer)
+            app.set_stop_status(db,{"order_id":order,"seq":3,"done_at":"2030-01-09T10:00"})
+        with connect(self.database) as db:
+            line = [l for l in billing._lines(db,"o.id=?",(order,))][0]
+            self.assertEqual([p["plate"] for p in line["parts"]],["TEST-001","RELAY-2"])
+
+    def test_parking_planned_after_a_stop_applies_when_it_is_confirmed(self):
+        with connect(self.database) as db:
+            order = app.create_order(db,self.manual_payload(trailer_id=self.trailer,unloading_arrive_at="2030-01-09T10:00"))
+            before = app.order_stop_rows(db,order)[1]["leg_km"]
+            app.park_after_stop(db,{"order_id":order,"seq":1})
+            stops = app.order_stop_rows(db,order)
+            self.assertEqual((stops[1]["kind"],stops[1]["status"],stops[1]["location_id"],stops[1]["leg_km"]),
+                             ("Tractor change","Planned",self.a,0))
+            self.assertEqual(stops[2]["leg_km"],before)
+            self.assertIsNone(app.item(db,"trailers",self.trailer)["parked_location_id"])
+        with connect(self.database) as db:
+            app.set_stop_status(db,{"order_id":order,"seq":1,"done_at":"2030-01-07T09:00"})
+            app.set_stop_status(db,{"order_id":order,"seq":2,"done_at":"2030-01-07T09:30"})
+        with connect(self.database) as db:
+            self.assertEqual(app.item(db,"trailers",self.trailer)["parked_location_id"],self.a)
+            self.assertIsNone(app.item(db,"trucks",self.truck)["trailer_id"])
+
     def test_tractor_change_splits_the_order_between_tractors(self):
         import driver
         from driverlinks import driver_order
@@ -859,6 +922,17 @@ class DispatchTests(unittest.TestCase):
                 app.update_stop_eta(db,{"order_id":order_id,"seq":1,"planned_at":"2030-01-07T09:00"})
             with self.assertRaisesRegex(ValueError,"before the previous confirmed"):
                 app.update_stop_eta(db,{"order_id":order_id,"seq":2,"planned_at":"2030-01-07T08:00"})
+
+    def test_empty_leg_km_between_two_places_is_filled(self):
+        with connect(self.database) as db:
+            c = self.add_location(db,"Zaragoza",41.65,-0.88)
+        with mock.patch.object(app.routing,"configured",return_value=False), connect(self.database) as db:
+            order_id = app.create_order(db,self.manual_payload(
+                via=[{"kind":"Unloading","location_id":c,"handling_hours":1,"arrive_at":"2030-01-07T14:00"}]))
+            order = [o for o in rows(db,"orders") if o["id"]==order_id][0]
+        self.assertGreater(order["stops"][1]["leg_km"],0)
+        self.assertAlmostEqual(order["distance_km"],sum(s["leg_km"] for s in order["stops"]),places=1)
+        self.assertTrue(any("no km entered" in n for n in order["route_details"]["notices"]))
 
     def test_multi_stop_journey_counts_as_one_order(self):
         with connect(self.database) as db:

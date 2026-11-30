@@ -14,6 +14,7 @@ from datetime import date, datetime
 import json
 
 from common import item, text
+from orders import order_stop_rows, tractor_km
 from deca import settings as company_settings, _pdf_text, _wrap
 from planner import UTC, ZONE, number, parse_time, stamp
 from tariffs import MIN_BILLED_KG
@@ -99,9 +100,18 @@ def _lines(db, where, args=()):
     materials = {}
     for stop in db.execute("SELECT order_id, material FROM order_stops WHERE kind='Loading' AND material!='' ORDER BY order_id, seq"):
         materials.setdefault(stop["order_id"], stop["material"].split(" · ")[-1])
+    # Trips with a tractor change (trailer parked for another tractor): the km of each tractor, for its driver's pay.
+    relays = {r["order_id"] for r in db.execute("SELECT DISTINCT order_id FROM order_stops WHERE kind='Tractor change'")}
+    plates = {r["id"]: r["plate"] for r in db.execute("SELECT id, plate FROM trucks")}
+    names = {r["id"]: r["name"] for r in db.execute("SELECT id, name FROM drivers")}
     result = []
     for row in rows:
         o = {key.lower(): row[key] for key in row.keys()}
+        parts = []
+        if o["id"] in relays:
+            for part in tractor_km(o, order_stop_rows(db, o["id"]), json.loads(o["route_details"] or "{}")):
+                parts.append({"plate": plates.get(part["truck_id"], "—"), "driver": names.get(part["driver_id"], ""),
+                              "km": part["km"], "empty_km": part["empty_km"]})
         day = parse_time(o["delivered_at"] or o["unloading_at"]).astimezone(ZONE).date()
         line = {"order_id": o["id"], "number": o["number"], "day": day.isoformat(), "month": day.isoformat()[:7],
                 "client_id": o["client_id"], "client": o["client_name"] or "", "truck_id": o["truck_id"], "plate": o["plate"],
@@ -111,7 +121,7 @@ def _lines(db, where, args=()):
                 "material": o["bill_material"] if o["bill_material"] is not None else materials.get(o["id"], ""),
                 "weight_kg": o["bill_weight_kg"], "basis": o["rate_basis"] or "",
                 "rate": o["bill_rate"] if o["bill_rate"] is not None else o["rate"], "price_eur": o["price_eur"],
-                "amount_manual": o["bill_amount"], "invoice_id": o["invoice_id"]}
+                "amount_manual": o["bill_amount"], "invoice_id": o["invoice_id"], "parts": parts}
         line["amount"] = line_amount(line)
         line["missing"] = [label for label, bad in (("weight", not line["weight_kg"]), ("price", line["amount"] is None),
                                                     ("client", not line["client_id"])) if bad]
