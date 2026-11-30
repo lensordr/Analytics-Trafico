@@ -1382,6 +1382,18 @@ class DispatchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"preserve order history"):
                 app.save_master(db,"locations",{"id":self.a,"company":"Changed","city":"Madrid","postal_code":"28001","country":"Spain"})
 
+    def test_card_order_on_daily_planning_is_free_and_keeps_the_times(self):
+        with connect(self.database) as db:
+            one = app.create_order(db,self.manual_payload(pickup_at="2030-01-07T08:00",unloading_arrive_at="2030-01-07T10:00"))
+            two = app.create_order(db,self.manual_payload(pickup_at="2030-01-07T12:00",unloading_arrive_at="2030-01-07T14:00"))
+            before = {o["id"]:o["pickup_at"] for o in rows(db,"orders")}
+            app.set_card_order(db,{"day":"2030-01-07","truck_id":self.truck,"items":[{"order_id":two,"first":1},{"order_id":one,"first":1}]})
+            saved = [(r["order_id"],r["pos"]) for r in db.execute("SELECT * FROM card_order ORDER BY pos")]
+            self.assertEqual(saved,[(two,0),(one,1)])
+            self.assertEqual({o["id"]:o["pickup_at"] for o in rows(db,"orders")},before)  # times unchanged
+            with self.assertRaisesRegex(ValueError,"Invalid card order"):
+                app.set_card_order(db,{"day":"07.01.2030","truck_id":self.truck,"items":[]})
+
     def test_a_trailer_is_on_one_tractor_and_one_trip_at_a_time(self):
         with connect(self.database) as db:
             with self.assertRaisesRegex(ValueError,"Trailer TR-001 is on tractor TEST-001"):

@@ -18,7 +18,11 @@ function plannerRows(){const rows=new Map();
   for(const o of filteredOrders())for(const p of orderParts(o)){if(!p.truck_id)continue;const start=madridAt(p.start).day,end=madridAt(p.end).day;if(start!==selectedDay&&end!==selectedDay)continue;
     const row=rows.get(p.truck_id)||{truck:state.trucks.find(t=>t.id===p.truck_id),trips:[]};const stops=partStops(o,p);
     row.trips.push({o,p,state:ptState(o,p),from:getLocation(stops[0]?.location_id),to:getLocation(stops[stops.length-1]?.location_id),at:madridAt(p.start).min,startsBefore:start<selectedDay,endsAfter:end>selectedDay});rows.set(p.truck_id,row);}
-  return [...rows.values()].filter(r=>r.truck&&r.truck.plate.toLowerCase().includes(filters.plate.toLowerCase())).map(r=>{r.trips.sort((x,y)=>Date.parse(x.p.start)-Date.parse(y.p.start));const last=r.trips[r.trips.length-1];
+  const placed=new Map((state.card_order||[]).filter(c=>c.day===selectedDay).map(c=>[`${c.truck_id}|${c.order_id}|${c.first_seq}`,c.pos]));
+  const pos=(r,t)=>placed.get(`${r.truck.id}|${t.o.id}|${t.p.first}`);
+  return [...rows.values()].filter(r=>r.truck&&r.truck.plate.toLowerCase().includes(filters.plate.toLowerCase())).map(r=>{r.trips.sort((x,y)=>Date.parse(x.p.start)-Date.parse(y.p.start));
+    // Cards the dispatcher placed keep their place; new ones follow by time.
+    if(r.trips.some(t=>pos(r,t)!=null)){const timed=r.trips.slice();r.trips.sort((x,y)=>(pos(r,x)??1e6+timed.indexOf(x))-(pos(r,y)??1e6+timed.indexOf(y)));}const last=r.trips[r.trips.length-1];
     r.idle=!r.trips.length;
     r.state=r.idle?'idle':r.trips.some(t=>t.state==='late')?'late':r.trips.some(t=>t.state==='go')?'go':r.trips.every(t=>t.state==='done')?'done':'plan';
     // Free after the last trip of the day, when it is unloaded the same day and not late.
@@ -30,7 +34,7 @@ function plannerView(){const rows=plannerRows(),isFree=r=>r.free||r.idle,count=k
   const alerts=deliveryAlerts(),overdue=alerts.filter(x=>x.alert.kind==='overdue').length,today=selectedDay===dayOf(state.now);
   const chip=(k,label,n)=>`<button class="pt-chip ${k} ${plannerChip===k?'on':''}" data-action="plan-chip" data-id="${k}">${label} <b>${n}</b></button>`;
   const orders=filteredOrders(),loading=dayStops(orders,'Loading'),unloading=dayStops(orders,'Unloading'),swaps=dayStops(orders,'Trailer swap');
-  const tripButton=t=>`<button class="pt-trip ${t.state} ${t.o.id===plannerSel?'sel':''} ${t.startsBefore?'cut-l':''} ${t.endsAfter?'cut-r':''}" data-action="plan-select" data-id="${t.o.id}" data-at="${t.at}" ${t.startsBefore?'data-earlier="1"':''} ${ptMovable(t.o)&&!t.startsBefore?'data-drag="1"':''} title="${esc(`${t.o.number} · ${t.from?.city||'?'} → ${t.to?.city||'?'}${t.startsBefore?' · loaded on an earlier day':''}${t.endsAfter?' · unloads on a later day':''} · double-click for details`)}">${t.startsBefore?`↓ Desc · ${esc(t.to?.city||'?')}`:`${esc(t.from?.city||'?')} → ${esc(t.to?.city||'?')}${t.endsAfter?' ›':''}`}${['Planned','In transit'].includes(t.o.status)?`<span class="pt-x" data-action="plan-cancel" data-id="${t.o.id}" role="button" title="Cancel ${esc(t.o.number)}">×</span>`:''}</button>`;
+  const tripButton=t=>`<button class="pt-trip ${t.state} ${t.o.id===plannerSel?'sel':''} ${t.startsBefore?'cut-l':''} ${t.endsAfter?'cut-r':''}" data-action="plan-select" data-id="${t.o.id}" data-at="${t.at}" ${t.startsBefore?'data-earlier="1"':''} ${ptMovable(t.o)?'data-drag="1"':''} data-first="${t.p.first}" title="${esc(`${t.o.number} · ${t.from?.city||'?'} → ${t.to?.city||'?'}${t.startsBefore?' · loaded on an earlier day':''}${t.endsAfter?' · unloads on a later day':''} · double-click for details`)}">${t.startsBefore?`↓ Desc · ${esc(t.to?.city||'?')}`:`${esc(t.from?.city||'?')} → ${esc(t.to?.city||'?')}${t.endsAfter?' ›':''}`}${['Planned','In transit'].includes(t.o.status)?`<span class="pt-x" data-action="plan-cancel" data-id="${t.o.id}" role="button" title="Cancel ${esc(t.o.number)}">×</span>`:''}</button>`;
   const row=r=>`<div class="pt-row ${r.state}" data-truck-row="${r.truck.id}"><div class="pt-who" data-row-grip title="Drag up or down to change the order"><strong>${esc(r.truck.plate)}</strong><small>${esc(state.drivers.find(d=>d.id===r.truck.driver_id)?.name||r.trips[0]?.o.driver_name||'')}</small></div><div class="pt-track" data-action="plan-slot" data-truck="${r.truck.id}" title="Click to plan a load for ${esc(r.truck.plate)}">${r.trips.map(tripButton).join('')}${r.free?`<button class="pt-free" data-action="reload-order" data-id="${r.free.o.id}" title="Plan the next load for ${esc(r.truck.plate)}">＋ next · ${esc(r.free.to?.city||'')}</button>`:''}</div></div>`;
   return `<div class="pt-bar"><button class="btn small" data-action="prev-day" aria-label="Previous day">‹</button><input type="date" id="planning-date" value="${selectedDay}" aria-label="Planning day"><button class="btn small" data-action="next-day" aria-label="Next day">›</button><button class="btn small ${today?'':'primary'}" data-action="today">Today</button>
   <h1 class="pt-title">${formatDay(selectedDay,true)}${today?' <small>today</small>':''}</h1><span class="pt-spacer"></span>${alerts.length?`<button class="pt-alert ${overdue?'overdue':''}" data-action="plan-alerts">${overdue?'⚠':'⏱'} ${alerts.length} to follow up</button>`:''}${todoButton()}<button class="btn primary" data-action="new-order">＋ New order</button></div>
@@ -67,22 +71,23 @@ function planSlot(track){const t=state.trucks.find(v=>v.id===Number(track.datase
   const last=Math.max(-1,...[...track.querySelectorAll('.pt-trip[data-at]:not([data-earlier])')].map(el=>Number(el.dataset.at)));
   const at=selectedDay+'T'+ptHHMM(last<0?8*60:Math.min(20*60,last+60)),prev=ptPrevious(t.id,dispatchInputInstant(at));
   openOrder({truck_id:t.id,driver_id:prev?.driver_id||t.driver_id,trailer_id:prev?.trailer_id||t.trailer_id,trailer:prev?.trailer,loading_id:prev?.unloading_id||t.location_id||'',pickup_at:at,timing:'manual',notes:prev?'Next load after '+prev.number:''});}
-// Drag a card left/right among the tractor's cards of the day: on release it takes that place in the order
-// (its loading time goes between its new neighbours'; the hours themselves stay in the details).
+// Drag a card left/right among the tractor's cards of the day: it takes that place, freehand. Only the order of
+// the cards is saved; the times stay as they are (change them in the details or with the day buttons).
 document.addEventListener('pointerdown',event=>{const el=event.target.closest?.('.pt-trip[data-drag]');if(!el||event.button!==0||event.target.closest('.pt-x'))return;
   ptDrag={el,x:event.clientX,id:Number(el.dataset.id),at:Number(el.dataset.at)};el.setPointerCapture(event.pointerId);});
 document.addEventListener('pointermove',event=>{if(!ptDrag)return;const dx=event.clientX-ptDrag.x;if(Math.abs(dx)<5&&!ptDrag.moving)return;ptDrag.moving=true;
   ptDrag.el.classList.add('dragging');ptDrag.el.style.transform=`translateX(${dx}px)`;});
-function ptDropMinutes(drag){const box=drag.el.getBoundingClientRect(),mid=box.left+box.width/2;
-  const others=[...drag.el.parentElement.querySelectorAll('.pt-trip[data-drag]')].filter(x=>x!==drag.el).map(x=>{const r=x.getBoundingClientRect();return {at:Number(x.dataset.at),mid:r.left+r.width/2};}).sort((a,b)=>a.mid-b.mid);
-  const index=others.filter(x=>x.mid<mid).length,before=others[index-1],after=others[index];
-  if((!before||before.at<=drag.at)&&(!after||after.at>=drag.at))return 0;
-  let target=before&&after?Math.round((before.at+after.at)/2):before?before.at+60:after.at-60;target=Math.max(0,Math.min(23*60+55,Math.round(target/5)*5));
-  if(before&&target<=before.at)target=before.at+1;if(after&&target>=after.at)target=after.at-1;return target-drag.at;}
+function ptDropOrder(drag){const box=drag.el.getBoundingClientRect(),mid=box.left+box.width/2;
+  const cards=[...drag.el.parentElement.querySelectorAll('.pt-trip[data-id]')].map(x=>{const r=x.getBoundingClientRect();return {el:x,mid:x===drag.el?mid:r.left+r.width/2};}).sort((a,b)=>a.mid-b.mid);
+  return cards.map(c=>({order_id:Number(c.el.dataset.id),first:Number(c.el.dataset.first||1)}));}
 document.addEventListener('pointerup',async()=>{const drag=ptDrag;ptDrag=null;if(!drag?.moving)return;ptJustDragged=true;setTimeout(()=>{ptJustDragged=false;},300);
-  const minutes=ptDropMinutes(drag),reset=()=>{drag.el.classList.remove('dragging');drag.el.style.transform='';};
-  if(!minutes){reset();return;}
-  try{const result=await api('/api/order-move',{order_id:drag.id,minutes});plannerSel=drag.id;await refresh();toast(result.message);}
+  const reset=()=>{drag.el.classList.remove('dragging');drag.el.style.transform='';};
+  const items=ptDropOrder(drag),before=[...drag.el.parentElement.querySelectorAll('.pt-trip[data-id]')].map(x=>`${x.dataset.id}|${x.dataset.first||1}`).join(),after=items.map(i=>`${i.order_id}|${i.first}`).join();
+  if(before===after){reset();return;}
+  const truck=Number(drag.el.closest('[data-truck]').dataset.truck);
+  try{await api('/api/card-order',{day:selectedDay,truck_id:truck,items});
+    state.card_order=(state.card_order||[]).filter(c=>!(c.day===selectedDay&&c.truck_id===truck)).concat(items.map((i,pos)=>({day:selectedDay,truck_id:truck,order_id:i.order_id,first_seq:i.first,pos})));
+    plannerSel=drag.id;render();}
   catch(error){reset();toast(error.message,true);}});
 // Drag a tractor (its name) up or down: the rows keep that order, for everyone.
 let ptRowDrag=null;

@@ -38,7 +38,7 @@ from tariffs import delete_tariff, save_tariff
 import photos
 from nearby import log_contact, nearby_companies
 from nextloads import next_loads
-from orders import assign_tractor, park_after_stop, relay_picked_up, build_plan, carry_clock, create_order, set_stop_status, update_stop_eta, uses_rules, move_order, order_overlaps
+from orders import assign_tractor, park_after_stop, relay_picked_up, set_card_order, build_plan, carry_clock, create_order, set_stop_status, update_stop_eta, uses_rules, move_order, order_overlaps
 from planner import UTC, ZONE, parse_time, stamp
 from storage import TursoReplica, backup_to, connect, rows
 from upcoming import weekly_availability
@@ -284,6 +284,7 @@ class Handler(BaseHTTPRequestHandler):
             state["eta_reports"] = eta_reports(db)
             state["load_requests"] = load_requests(db)
             state["stop_photos"] = photos.photo_list(db)
+            state["card_order"] = [dict(row) for row in db.execute("SELECT * FROM card_order")]
         folder = getattr(self.server,"backup_folder",None)
         newest = autobackup.latest(folder) if folder else None
         state["auto_backup"] = {"enabled": bool(folder), "latest": stamp(datetime.fromtimestamp(newest.stat().st_mtime,UTC)) if newest else None,
@@ -729,6 +730,8 @@ class Handler(BaseHTTPRequestHandler):
                     result = billing.cancel_invoice(db,data,self.auth.user(self.headers.get("Cookie")) or "")
                 elif path == "/api/truck-order":
                     result = set_truck_order(db,data)
+                elif path == "/api/card-order":
+                    result = set_card_order(db,data)
                 elif path == "/api/order-move":
                     result = move_order(db,data)
                 elif path == "/api/stop-eta":

@@ -522,6 +522,10 @@ def initialize(target):
                 address=CASE WHEN address='' THEN 'CALLE LLEVANT 25 CD 553' ELSE address END,
                 postal_code=CASE WHEN postal_code='' THEN '08297' ELSE postal_code END,
                 city=CASE WHEN city='' THEN 'CASTELLGALÍ (BARCELONA)' ELSE city END WHERE own=1""")
+        # Daily planning: the order of the cards of a tractor on a day, as the dispatcher dragged them (times unchanged).
+        db.execute("""CREATE TABLE IF NOT EXISTS card_order (
+            day TEXT NOT NULL, truck_id INTEGER NOT NULL, order_id INTEGER NOT NULL, first_seq INTEGER NOT NULL,
+            pos INTEGER NOT NULL, PRIMARY KEY (day, truck_id, order_id, first_seq))""")
         # Driver pay: each driver's pay type, the % of every trip counted in a month, and the closed months.
         db.execute("""CREATE TABLE IF NOT EXISTS pay_profiles (
             driver_id INTEGER PRIMARY KEY REFERENCES drivers(id), pay_type TEXT NOT NULL, pct REAL NOT NULL,

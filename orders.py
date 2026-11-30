@@ -853,6 +853,25 @@ def order_overlaps(db, order_id):
                      segments=stored_segments(order, stops))
 
 
+def set_card_order(db, data):
+    """Daily planning: the cards of one tractor on one day in the order the dispatcher chose (freehand; no time
+    changes). `items`: [{order_id, first}] from left to right."""
+    day = str(data.get("day") or "")[:10]
+    try:
+        datetime.strptime(day, "%Y-%m-%d")
+        truck_id = int(data.get("truck_id"))
+        items = [(int(i["order_id"]), int(i.get("first") or 1)) for i in data.get("items") or []]
+    except (TypeError, ValueError, KeyError):
+        raise ValueError("Invalid card order.") from None
+    item(db, "trucks", truck_id)
+    begin_write(db)
+    db.execute("DELETE FROM card_order WHERE day=? AND truck_id=?", (day, truck_id))
+    for pos, (order_id, first) in enumerate(items):
+        db.execute("INSERT OR REPLACE INTO card_order (day, truck_id, order_id, first_seq, pos) VALUES (?,?,?,?,?)",
+                   (day, truck_id, order_id, first, pos))
+    return {"message": "Order of the cards saved."}
+
+
 def move_order(db, data):
     """Drag on Daily planning: the stops not yet confirmed move by `minutes` (earlier or later, other days too).
     A completed trip moves (or stretches) as a whole, its confirmed times with it."""
