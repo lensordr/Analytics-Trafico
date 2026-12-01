@@ -106,7 +106,8 @@ def document(db, order_id, shipper_id=None, notes=None):
     places = {}
     for stop in stops:
         places[stop["location_id"]] = _row(db, "SELECT * FROM locations WHERE id=?", stop["location_id"])
-    shipper_id = shipper_id or order["deca_shipper_id"] or order["loading_id"]
+    # The cargador is the client who contracts the transport (the loading point is its own field).
+    shipper_id = shipper_id or order["deca_shipper_id"] or order["client_id"] or order["loading_id"]
     shipper = _row(db, "SELECT * FROM locations WHERE id=?", int(shipper_id))
     if not shipper:
         raise ValueError("Choose the shipper (cargador) from Saved locations.")
@@ -206,7 +207,7 @@ def prepare(db, data):
     notes = str(data.get("notes", "")).strip()
     if len(notes) > 500:
         raise ValueError("Observaciones: maximum 500 characters.")
-    shipper_id = data.get("shipper_id") or order["loading_id"]
+    shipper_id = data.get("shipper_id") or order["client_id"] or order["loading_id"]
     save_loads(db, order, data.get("loads") or [])
     document(db, order["id"], shipper_id, notes)  # raises with everything that is missing
     deca_id = order["deca_id"] or secrets.token_hex(16)
