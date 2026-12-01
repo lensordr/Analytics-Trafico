@@ -375,3 +375,4 @@ tr.soon .service-bar{color:#f59e0b}tr.overdue .service-bar{color:#d92d20}
 .parked-table td small{display:block;color:#6b7467}.parked-table tr.clickable{cursor:pointer}.parked-table tr.clickable:hover td{background:#f2f6fb}
 .parked-table td{vertical-align:top}.need-tractor{color:#b42318;font-weight:600}
 .bill-wait{color:#b54708;font-weight:600}
+.bill-pick{width:28px;text-align:center}.bill-pick input{width:18px;height:18px;cursor:pointer}.bill-table tr.unpicked td{opacity:.5}.bill-info{color:#6b7467;font-size:13px;margin:0 0 8px}

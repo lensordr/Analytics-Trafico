@@ -2,6 +2,11 @@
 // Billing: delivered trips waiting for an invoice (Pending), grouped by client + half month (1–15, 16–end), with the weight
 // typed by hand and the price from the order's rate; the invoices made (Done); who issues them (Issuers).
 let billingData=null,billingError='',billingTab='pending',billingMonth='',billingQuery='';
+// Trips the office unticked (left for a later invoice). Trips with data missing cannot be ticked.
+const billSkip=new Set();
+const billReady=l=>!l.missing.length;
+const billPicked=g=>g.lines.filter(l=>billReady(l)&&!billSkip.has(l.order_id));
+const billBase=g=>Math.round(billPicked(g).reduce((n,l)=>n+(l.amount||0),0)*100)/100;
 const BILL_BASIS={loading_t:'€/t loaded',unloading_t:'€/t unloaded',trip:'€/trip',hour:'€/hour'};
 const billingPendingCount=()=>state?.orders?.filter(o=>o.status==='Completed'&&!o.invoice_id).length||0;
 function updateBillingCount(){const el=$('#nav-billing');if(!el||!state)return;const n=billingPendingCount();el.hidden=!n;el.textContent=n;el.title=`${n} delivered trips to invoice`;}
@@ -19,16 +24,18 @@ function pendingPanel(){const months=[...new Set(billingData.pending.map(g=>g.mo
   return `<section class="panel bill-filters"><div class="field"><label for="bill-month">Month</label><select id="bill-month" data-bill-filter="month"><option value="">All months</option>${months.map(m=>`<option value="${m}" ${m===billingMonth?'selected':''}>${monthLabel(m)}</option>`).join('')}</select></div>
   <div class="field wide"><label for="bill-q">Client or tractor</label><input id="bill-q" data-bill-filter="q" type="search" value="${esc(billingQuery)}" placeholder="Search…" autocomplete="off"></div></section>
   ${shown.map(groupCard).join('')||`<section class="panel padded"><p class="subtitle">${billingData.pending.length?'Nothing in this filter.':'No delivered trips waiting for an invoice.'}</p></section>`}`;}
-function groupCard(g){const issuer=issuerOf(g.issuer_id),need=!g.client_id?'Choose the client on the orders first.':g.lines.some(l=>l.wait)?'An OC waits for its other route: see ⏳.':g.lines.some(l=>l.missing.length)?'Enter the weight (for prices per tonne) and the price where missing.':'';
+function groupCard(g){const issuer=issuerOf(g.issuer_id),picked=billPicked(g),ready=g.lines.filter(billReady),left=g.lines.length-ready.length;
+  const need=!g.client_id?'Choose the client on the orders first.':!picked.length?'Tick the trips to put on the invoice.':'';
+  const info=left?`${left} trip${left>1?'s':''} not complete (${g.lines.some(l=>l.wait)?'⏳ waiting for another route, ':''}weight or price missing): left for a later invoice until completed.`:'';
   return `<section class="panel bill-group" data-group="${esc(g.key)}"><div class="bill-group-head"><div><h3>${esc(g.client||'No client')} · ${esc(g.period_label)}${g.loading?` · <span class="bill-loading">↗ ${esc(g.loading)}</span>`:''}</h3>
-  <small>${g.lines.length} trip${g.lines.length>1?'s':''} · <span class="plate">${esc(g.plates.join(', '))}</span> · issued by ${esc(issuer?.name||'?')}${issuer&&!issuer.own?' (on its behalf)':''}</small>${g.client_id?`<div class="bill-client-opts"><label class="bill-split"><input type="checkbox" data-bill-split="${g.client_id}" ${g.by_loading?'checked':''}> One invoice per loading point for ${esc(g.client)}</label></div>`:''}</div>
-  <div class="bill-group-total"><strong data-group-base>${euro(g.base)}</strong><small>before taxes</small></div>
-  <button class="btn primary" data-bill="invoice" data-key="${esc(g.key)}" ${g.ready?'':'disabled'} title="${esc(need||'Make the invoice of these trips')}">Create invoice</button></div>
-  ${need?`<p class="bill-need">${esc(need)}</p>`:''}
-  <div class="table-wrap"><table class="bill-table"><thead><tr><th>Date</th><th>Trip</th><th>Material</th><th class="num">Km</th><th class="num">Weight kg</th><th class="num">Rate</th><th class="num">Total €</th></tr></thead>
+  <small><strong>${picked.length} of ${g.lines.length}</strong> trip${g.lines.length>1?'s':''} ticked · <span class="plate">${esc(g.plates.join(', '))}</span> · issued by ${esc(issuer?.name||'?')}${issuer&&!issuer.own?' (on its behalf)':''}</small>${g.client_id?`<div class="bill-client-opts"><label class="bill-split"><input type="checkbox" data-bill-split="${g.client_id}" ${g.by_loading?'checked':''}> One invoice per loading point for ${esc(g.client)}</label></div>`:''}</div>
+  <div class="bill-group-total"><strong data-group-base>${euro(billBase(g))}</strong><small>ticked trips, before taxes</small></div>
+  <button class="btn primary" data-bill="invoice" data-key="${esc(g.key)}" ${g.client_id&&picked.length?'':'disabled'} title="${esc(need||'Make the invoice of the ticked trips')}">Create invoice</button></div>
+  ${need?`<p class="bill-need">${esc(need)}</p>`:''}${info?`<p class="bill-info">${esc(info)}</p>`:''}
+  <div class="table-wrap"><table class="bill-table"><thead><tr><th class="bill-pick"><input type="checkbox" data-bill-all="${esc(g.key)}" aria-label="Tick all trips" ${ready.length&&picked.length===ready.length?'checked':''} ${ready.length?'':'disabled'}></th><th>Date</th><th>Trip</th><th>Material</th><th class="num">Km</th><th class="num">Weight kg</th><th class="num">Rate</th><th class="num">Total €</th></tr></thead>
   <tbody>${g.lines.map(billLine).join('')}</tbody></table></div></section>`;}
 function billLine(l){const input=(f,value,attrs='')=>`<input data-bill-field="${f}" value="${value==null?'':esc(value)}" ${attrs}>`;
-  return `<tr data-line="${l.order_id}" class="${l.missing.length?'missing':''}"><td>${formatDay(l.day)}<small class="plate">${esc(l.vehicles||l.plate)}</small></td>
+  return `<tr data-line="${l.order_id}" class="${l.missing.length?'missing':''} ${billReady(l)&&billSkip.has(l.order_id)?'unpicked':''}"><td class="bill-pick"><input type="checkbox" data-bill-pick="${l.order_id}" aria-label="Put ${esc(l.number)} on the invoice" ${billReady(l)&&!billSkip.has(l.order_id)?'checked':''} ${billReady(l)?'':'disabled title="Complete the weight or price first"'}></td><td>${formatDay(l.day)}<small class="plate">${esc(l.vehicles||l.plate)}</small></td>
   <td><button class="link-button" data-action="order-detail" data-id="${l.order_id}">${esc(l.number)}</button>${l.oc?`<small>${(l.routes||[]).map(esc).join(' + ')}</small>`:''}<small>${esc(l.from)} → ${esc(l.to)}</small>${l.wait?`<small class="bill-wait">⏳ ${esc(l.wait)}</small>`:''}${l.reference?`<small>Ref. ${esc(l.reference)}</small>`:''}</td>
   <td>${input('material',l.material,'maxlength="120" class="bill-material"')}</td>
   <td class="num">${input('km',l.km,'type="number" min="0" max="15000" step="1" class="bill-num"')}${(l.parts||[]).map(p=>`<small title="${esc(p.driver)}">${esc(p.plate)}: ${Math.round(p.km)} km</small>`).join('')}</td>
@@ -44,7 +51,7 @@ const ibanText=v=>String(v||'').replace(/\s+/g,'').toUpperCase().replace(/(.{4})
 const vatOptions=selected=>Object.entries(billingData.vat_types).map(([k,v])=>`<option value="${k}" ${k===selected?'selected':''}>${esc(v.label)}</option>`).join('');
 function openInvoice(key){const g=billingData.pending.find(x=>x.key===key);if(!g)return;const issuer=issuerOf(g.issuer_id),today=dayOf(state.now);
   showModal('New invoice',`<form id="invoice-form" data-key="${esc(key)}">${errorBox}
-  <p class="subtitle"><strong>${esc(g.client)}</strong> · ${esc(g.period_label)} · ${esc(g.plates.join(', '))} · ${g.lines.length} trip${g.lines.length>1?'s':''}<br>Issued by <strong>${esc(issuer.name)}</strong>${issuer.own?'':` · by ${esc(billingData.issuers.find(i=>i.own)?.name||'MalcomTrans')} on its behalf`} · series ${esc(issuer.series)}</p>
+  <p class="subtitle"><strong>${esc(g.client)}</strong> · ${esc(g.period_label)} · ${esc(g.plates.join(', '))} · ${billPicked(g).length} trip${billPicked(g).length>1?'s':''} ticked<br>Issued by <strong>${esc(issuer.name)}</strong>${issuer.own?'':` · by ${esc(billingData.issuers.find(i=>i.own)?.name||'MalcomTrans')} on its behalf`} · series ${esc(issuer.series)}</p>
   ${!issuer.nif?notice(`Add the NIF of ${esc(issuer.name)} in Billing › Issuers before making the invoice.`,true):''}
   <div class="form-grid"><div class="field"><label for="inv-date">Invoice date</label><input id="inv-date" name="issue_date" type="date" required value="${today}"></div>
   ${issuer.accounts?.length?`<div class="field span-2"><label for="inv-iban">Bank account for the payment</label><select id="inv-iban" name="iban">${issuer.accounts.map(a=>`<option value="${esc(a.iban)}" ${a.iban===(g.client_bank_iban||issuer.accounts[0].iban)?'selected':''}>${esc(a.bank||'Bank')} · ${esc(ibanText(a.iban))}</option>`).join('')}</select><small>${g.client_bank_iban?'As on the last invoice of this client.':'Remembered for this client.'}</small></div>`:notice(`Add the bank accounts of ${esc(issuer.name)} in Billing › Issuers to print the IBAN.`,true)}
@@ -55,7 +62,7 @@ function openInvoice(key){const g=billingData.pending.find(x=>x.key===key);if(!g
   <div class="field span-2"><label for="inv-notes">Note on the invoice (optional)</label><input id="inv-notes" name="notes" maxlength="500" placeholder="Anything else to print on the invoice"></div></div>
   <div class="bill-totals" id="inv-totals"></div>
   <div class="form-actions"><button type="button" class="btn" data-action="close">Cancel</button><button type="submit" class="btn primary">Create invoice</button></div></form>`,'BILLING');invoiceTotals();}
-function invoiceTotals(){const form=$('#invoice-form');if(!form)return;const vatNote=$('#inv-vat-note');if(vatNote){const v=billingData.vat_types[form.elements.vat_type.value];vatNote.textContent=v.note?'Printed on the invoice: '+v.note:'No mention needed.';}const g=billingData.pending.find(x=>x.key===form.dataset.key),trips=g.base,pct=Number(form.elements.index_pct.value||0),index=Math.round(trips*pct)/100,base=Math.round((trips+index)*100)/100,vat=billingData.vat_types[form.elements.vat_type.value],iva=Math.round(base*vat.pct)/100,irpf=Math.round(base*Number(form.elements.irpf_pct.value||0))/100;
+function invoiceTotals(){const form=$('#invoice-form');if(!form)return;const vatNote=$('#inv-vat-note');if(vatNote){const v=billingData.vat_types[form.elements.vat_type.value];vatNote.textContent=v.note?'Printed on the invoice: '+v.note:'No mention needed.';}const g=billingData.pending.find(x=>x.key===form.dataset.key),trips=billBase(g),pct=Number(form.elements.index_pct.value||0),index=Math.round(trips*pct)/100,base=Math.round((trips+index)*100)/100,vat=billingData.vat_types[form.elements.vat_type.value],iva=Math.round(base*vat.pct)/100,irpf=Math.round(base*Number(form.elements.irpf_pct.value||0))/100;
   $('#inv-totals').innerHTML=`${index?`<div><span>Trips</span><strong>${euro(trips)}</strong></div><div><span>Indexación ${pct}%</span><strong>${euro(index)}</strong></div>`:''}<div><span>Base</span><strong>${euro(base)}</strong></div><div><span>IVA ${vat.pct}%</span><strong>${euro(iva)}</strong></div>${irpf?`<div><span>IRPF</span><strong>−${euro(irpf)}</strong></div>`:''}<div class="grand"><span>Total</span><strong>${euro(base+iva-irpf)}</strong></div>`;}
 function invoicesPanel(){const rows=billingData.invoices;
   return `<section class="panel"><div class="table-wrap"><table class="bill-table"><thead><tr><th>Invoice</th><th>Date</th><th>Client</th><th>Tractors</th><th>Period</th><th class="num">Base</th><th class="num">IVA</th><th class="num">IRPF</th><th class="num">Total</th><th></th></tr></thead><tbody>
@@ -83,13 +90,16 @@ document.addEventListener('click',async event=>{const el=event.target.closest?.(
     else if(what==='cancel'){const i=billingData.invoices.find(x=>x.id===Number(el.dataset.id));if(!window.confirm(`Cancel invoice ${i.number}? It stays in the list as cancelled (its number is not used again) and its trips go back to Pending.`))return;
       el.disabled=true;const result=await api('/api/invoice-cancel',{id:i.id});await refresh();await loadBilling();toast(result.message);}}catch(error){toast(error.message,true);el.disabled=false;}});
 document.addEventListener('change',async event=>{const input=event.target;if(input.dataset?.billFilter){if(input.dataset.billFilter==='month')billingMonth=input.value;render();return;}
+  if(input.dataset?.billPick||input.dataset?.billAll){const card=input.closest('.bill-group'),g=billingData.pending.find(x=>x.key===card?.dataset.group);if(!g)return;
+    const ids=input.dataset.billAll?g.lines.filter(billReady).map(l=>l.order_id):[Number(input.dataset.billPick)];
+    for(const id of ids)input.checked?billSkip.delete(id):billSkip.add(id);card.outerHTML=groupCard(g);return;}
   if(input.dataset?.billSplit){try{const result=await api('/api/billing-client',{client_id:Number(input.dataset.billSplit),invoice_by_loading:input.checked});toast(result.message);await loadBilling();}catch(error){input.checked=!input.checked;toast(error.message,true);}return;}
   if(!input.dataset?.billField)return;try{await saveBillLine(input.closest('[data-line]'));}catch(error){toast(error.message,true);}});
 document.addEventListener('input',event=>{const input=event.target;if(input.dataset?.billFilter==='q'){billingQuery=input.value;render();const el=$('#bill-q');if(el){el.focus();el.setSelectionRange(el.value.length,el.value.length);}return;}
   if(input.closest?.('#invoice-form'))invoiceTotals();});
 document.addEventListener('submit',async event=>{const form=event.target;const formId=form.getAttribute?.('id');if(!['invoice-form','issuer-form'].includes(formId))return;event.preventDefault();
   if(form._busy)return;form._busy=true;const button=$('[type=submit]',form);
-  try{if(button)button.disabled=true;if(formId==='invoice-form'){const g=billingData.pending.find(x=>x.key===form.dataset.key),data=formObject(form);const result=await api('/api/invoice-create',{...data,order_ids:g.lines.flatMap(l=>l.order_ids||[l.order_id])});
+  try{if(button)button.disabled=true;if(formId==='invoice-form'){const g=billingData.pending.find(x=>x.key===form.dataset.key),data=formObject(form);const result=await api('/api/invoice-create',{...data,order_ids:billPicked(g).flatMap(l=>l.order_ids||[l.order_id])});
       $('#modal').close();await refresh();await loadBilling();toast(result.message);window.open('/api/invoice.pdf?id='+result.id,'_blank','noopener');}
     else{const data=formObject(form);if(data.id)data.id=Number(data.id);else delete data.id;const result=await api('/api/billing-issuer',data);$('#modal').close();await loadBilling();toast(result.message);}}
   catch(error){showError(form,error);}finally{form._busy=false;if(button)button.disabled=false;}});
