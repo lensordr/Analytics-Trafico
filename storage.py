@@ -556,7 +556,10 @@ def initialize(target):
         db.execute("CREATE INDEX IF NOT EXISTS pay_allocations_trip ON pay_allocations(order_id, first_seq)")
         order_columns = {row["name"].lower() for row in db.execute("PRAGMA table_info(orders)")}
         for column, kind in (("bill_weight_kg", "REAL"), ("bill_km", "REAL"), ("bill_material", "TEXT"),
-                             ("bill_rate", "REAL"), ("bill_amount", "REAL"), ("invoice_id", "INTEGER REFERENCES invoices(id)")):
+                             ("bill_rate", "REAL"), ("bill_amount", "REAL"), ("invoice_id", "INTEGER REFERENCES invoices(id)"),
+                             # What the invoice prints instead of the order's data (JSON), and indexación on this trip
+                             # (empty = as the client's route had it last time).
+                             ("bill_edits", "TEXT"), ("bill_indexed", "INTEGER")):
             if column not in order_columns:
                 db.execute(f"ALTER TABLE orders ADD COLUMN {column} {kind}")
         if "driver_done_at" not in columns:

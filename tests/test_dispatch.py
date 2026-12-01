@@ -606,6 +606,18 @@ class DispatchTests(unittest.TestCase):
             billing.cancel_invoice(db,{"id":made["id"]})
             lines = {l["loading_id"]:l["indexed"] for g in billing.billing_state(db)["pending"] for l in g["lines"]}
             self.assertEqual(lines,{self.a:False,site:True})  # Madrid → … without, Granollers → … still with
+            # Changed in Pending before the invoice: the texts printed and the indexación of one trip, kept on the order.
+            saved = billing.save_line(db,{"order_id":madrid[0],"edits":{"to":"Celsa (Castellbisbal)","tractor":"9999ZZZ","bogus":"x"},
+                                          "indexed":True})["line"]
+            self.assertEqual((saved["edits"],saved["indexed"]),({"to":"Celsa (Castellbisbal)","tractor":"9999ZZZ"},True))
+            with self.assertRaisesRegex(ValueError,"YYYY-MM-DD"):
+                billing.save_line(db,{"order_id":madrid[0],"edits":{"day":"1/2/2030"}})
+            made = billing.create_invoice(db,{"order_ids":madrid,"index_pct":3.5,"iva_pct":21})
+            invoice = db.execute("SELECT * FROM invoices WHERE id=?",(made["id"],)).fetchone()
+            printed = {l["number"]:l for l in json.loads(invoice["lines"])}
+            first = printed["OC "+app.item(db,"orders",madrid[0])["number"]]
+            self.assertEqual((first["to"],first["plate"],invoice["index_amount"]),("Celsa (Castellbisbal)","9999ZZZ",35.0))
+            self.assertEqual(app.item(db,"orders",madrid[0])["unloading_id"],self.b)  # the order itself is unchanged
 
     def test_driver_pay_estimates_24_t_until_the_weight_is_entered(self):
         import billing, pay

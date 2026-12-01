@@ -235,6 +235,35 @@ def client_km(db, order):
     return round(total)
 
 
+def _json_dict(value):
+    try:
+        result = json.loads(value or "{}")
+    except ValueError:
+        return {}
+    return result if isinstance(result, dict) else {}
+
+
+EDIT_KEYS = {"day": 10, "number": 40, "from": 200, "to": 200, "reference": 80, "unload_reference": 80, "tractor": 80,
+             "trailer": 80}
+
+
+def _clean_edits(edits):
+    """The texts the office changed on a trip for its invoice (only the known fields, trimmed; a valid date)."""
+    if not isinstance(edits, dict):
+        raise ValueError("Invalid changes.")
+    result = {}
+    for key, limit in EDIT_KEYS.items():
+        if key in edits:
+            value = " ".join(str(edits[key] or "").split())[:limit]
+            if key == "day" and value:
+                try:
+                    value = date.fromisoformat(value).isoformat()
+                except ValueError:
+                    raise ValueError("The date must be YYYY-MM-DD.") from None
+            result[key] = value
+    return result
+
+
 def load_order_of(order):
     """The loading order (OC) a trip belongs to: Witruck's OC of an imported route, or the order's own number for the
     orders made in the app (16011… continue the OC numbering)."""
@@ -350,7 +379,9 @@ def _lines(db, where, args=(), merge=True):
                 "rate": o["bill_rate"] if o["bill_rate"] is not None else o["rate"], "price_eur": o["price_eur"],
                 "amount_manual": o["bill_amount"], "invoice_id": o["invoice_id"], "parts": parts,
                 "status": o["status"], "oc": load_order_of(o), "unloading_id": o["unloading_id"],
-                "indexed": (o["client_id"], o["loading_id"], o["unloading_id"]) not in no_index}
+                "indexed": bool(o["bill_indexed"]) if o.get("bill_indexed") is not None
+                           else (o["client_id"], o["loading_id"], o["unloading_id"]) not in no_index,
+                "edits": _json_dict(o.get("bill_edits"))}
         tractors, trailers = [line["plate"]], [registration(o["trailer"])]
         for change in changes.get(o["id"], []):
             if change["kind"] == "Tractor change" and change["truck_id"]:
@@ -431,6 +462,10 @@ def save_line(db, data):
               "bill_rate": ("rate", lambda: optional("rate", 0, 100000)),
               "bill_amount": ("amount", lambda: optional("amount", 0, 1000000))}
     values = {column: read() for column, (key, read) in fields.items() if key in data}
+    if "edits" in data:
+        values["bill_edits"] = json.dumps(_clean_edits(data["edits"]), ensure_ascii=False)
+    if "indexed" in data:
+        values["bill_indexed"] = None if data["indexed"] is None else int(bool(data["indexed"]))
     if not values:
         raise ValueError("Nothing to save.")
     db.execute("UPDATE orders SET " + ",".join(f"{key}=?" for key in values) + " WHERE id=?", (*values.values(), order["id"]))
@@ -536,7 +571,7 @@ def create_invoice(db, data, user=""):
     printed = [_edited({k: line[k] for k in ("number", "day", "from", "to", "reference", "unload_reference", "km", "material",
                                              "weight_kg", "basis", "rate", "amount", "amount_manual", "plate", "vehicles",
                                              "indexed")},
-                       edits.get(str(line["order_id"])))
+                       {**line["edits"], **(edits.get(str(line["order_id"])) or {})})
                for line in lines]
     printed.sort(key=lambda l: (l["day"], l["number"]))
     cursor = db.execute(
