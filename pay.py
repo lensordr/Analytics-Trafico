@@ -76,7 +76,7 @@ def pay_amount(kind, pct, fixed, counted):
 
 def _parts(db, month_end):
     """Every tractor part of a trip that started before `month_end`: its driver, times, km and share of the amount."""
-    lines = {line["order_id"]: line for line in billing._lines(db, "o.status!='Cancelled'")}
+    lines = {line["order_id"]: line for line in billing._lines(db, "o.status!='Cancelled'", merge=False)}
     stops = {}
     for row in db.execute("SELECT * FROM order_stops ORDER BY order_id, seq"):
         stops.setdefault(row["order_id"], []).append({key.lower(): row[key] for key in row.keys()})

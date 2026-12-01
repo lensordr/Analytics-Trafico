@@ -374,3 +374,4 @@ tr.soon .service-bar{color:#f59e0b}tr.overdue .service-bar{color:#d92d20}
 .parked-section{margin:0 0 14px}.parked-section h2{font-size:17px;margin:0 0 2px}.parked-section h2 small{color:#7b8577;font-weight:500}
 .parked-table td small{display:block;color:#6b7467}.parked-table tr.clickable{cursor:pointer}.parked-table tr.clickable:hover td{background:#f2f6fb}
 .parked-table td{vertical-align:top}.need-tractor{color:#b42318;font-weight:600}
+.bill-wait{color:#b54708;font-weight:600}

@@ -511,7 +511,9 @@ def initialize(target):
                                     ("locations", "index_pct", "REAL"),
                                     ("locations", "vat_pct", "REAL"),
                                     # Where an issuer's numbering continues (e.g. 581 in 2026 after V-580-2026).
-                                    ("billing_issuers", "next_seq", "INTEGER"), ("billing_issuers", "next_seq_year", "TEXT")):
+                                    ("billing_issuers", "next_seq", "INTEGER"), ("billing_issuers", "next_seq_year", "TEXT"),
+                                    # Witruck's loading order (OC) of a route: the client is invoiced per OC.
+                                    ("orders", "load_order", "TEXT")):
             if column not in {row["name"].lower() for row in db.execute(f"PRAGMA table_info({table})")}:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
                 added.add(column)

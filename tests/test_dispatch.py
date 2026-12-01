@@ -423,7 +423,7 @@ class DispatchTests(unittest.TestCase):
         with connect(self.database) as db:
             app.create_order(db,self.payload)
         with connect(self.database) as db:
-            with self.assertRaisesRegex(ValueError,"still has planned orders: 1611"):
+            with self.assertRaisesRegex(ValueError,"still has planned orders: 16011"):
                 app.archive_master(db,"trucks",{"id":self.truck,"reason":"Sold"})
             spare = app.save_master(db,"trucks",{"plate":"SPARE-1","operation":"Local"})
             with self.assertRaisesRegex(ValueError,"Choose a reason"):
@@ -1392,7 +1392,7 @@ class DispatchTests(unittest.TestCase):
             first=app.create_order(db,self.payload)
         with connect(self.database) as db:
             order=app.item(db,"orders",first)
-            self.assertEqual(order["number"],"1611")  # continues Witruck's numbering (1610)
+            self.assertEqual(order["number"],"16011")  # continues Witruck's Ordenes de carga (16010)
             with self.assertRaisesRegex(ValueError,"already assigned"):
                 app.create_order(db,self.payload)
         with connect(self.database) as db:

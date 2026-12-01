@@ -209,7 +209,68 @@ def line_amount(line):
     return line["price_eur"]  # per hour: the total entered on the order
 
 
-def _lines(db, where, args=()):
+def load_order_of(order):
+    """The loading order (OC) a trip belongs to: Witruck's OC of an imported route, or the order's own number for the
+    orders made in the app (16011… continue the OC numbering)."""
+    if order.get("load_order"):
+        return str(order["load_order"])
+    number = str(order.get("number") or "")
+    return number if number.isdigit() else ""
+
+
+def _merge_load_orders(db, lines):
+    """One invoice line per loading order (OC): the routes of an OC (loaded, parked, taken on by another tractor) are
+    invoiced once, from the loading to the final unloading. The billing data (weight, price, total) is kept on the
+    first route; an OC whose other routes are not delivered yet waits."""
+    groups, result = {}, []
+    for line in lines:
+        oc = line.pop("oc", "")
+        line["order_ids"], line["routes"] = [line["order_id"]], [line["number"]]
+        if not oc:
+            result.append(line)
+            continue
+        if oc not in groups:
+            groups[oc] = []
+            result.append(oc)
+        groups[oc].append(line)
+    siblings = {}
+    if groups:
+        marks = ",".join("?" * len(groups))
+        for row in db.execute(f"SELECT id, number, status, invoice_id, load_order FROM orders WHERE status!='Cancelled' "
+                              f"AND (load_order IN ({marks}) OR number IN ({marks}))", (*groups, *groups)):
+            siblings.setdefault(row["load_order"] or row["number"], []).append(dict(row))
+    merged = []
+    for entry in result:
+        if not isinstance(entry, str):
+            merged.append(entry)
+            continue
+        oc, parts = entry, sorted(groups[entry], key=lambda l: (l["day"], l["number"]))
+        first, last = parts[0], parts[-1]
+        line = dict(first)
+        line.update(number=f"OC {oc}", oc=oc, order_ids=[l["order_id"] for l in parts], routes=[l["number"] for l in parts],
+                    to=last["to"], unload_reference=last["unload_reference"] or first["unload_reference"],
+                    km=round(sum(l["km"] or 0 for l in parts)),
+                    vehicles=" · ".join(dict.fromkeys(l["vehicles"] for l in parts if l["vehicles"])),
+                    parts=[p for l in parts for p in l["parts"]],
+                    invoice_id=next((l["invoice_id"] for l in parts if l["invoice_id"]), None))
+        for key in ("weight_kg", "amount_manual", "material"):
+            line[key] = next((l[key] for l in parts if l[key] not in (None, "")), first[key])
+        line["amount"] = line_amount(line)
+        per_tonne = line["amount_manual"] is None and line["basis"] in ("loading_t", "unloading_t")
+        line["missing"] = [label for label, bad in (("weight", per_tonne and not line["weight_kg"]),
+                                                    ("price", line["amount"] is None), ("client", not line["client_id"])) if bad]
+        here = set(line["order_ids"])
+        waiting = [s["number"] for s in siblings.get(oc, []) if s["id"] not in here or s["status"] != "Completed"]
+        billed = [s["number"] for s in siblings.get(oc, []) if s["invoice_id"] and s["id"] not in here]
+        if waiting or billed:
+            line["missing"].append("other route")
+            line["wait"] = (f"{', '.join(waiting)} not delivered yet" if waiting else "") + \
+                           ("; " if waiting and billed else "") + (f"{', '.join(billed)} already invoiced" if billed else "")
+        merged.append(line)
+    return merged
+
+
+def _lines(db, where, args=(), merge=True):
     rows = db.execute(
         "SELECT o.*, f.city AS from_city, f.company AS from_company, d.city AS to_city, d.company AS to_company, "
         "c.company AS client_name, c.vat_pct AS client_vat_pct, c.index_pct AS client_index_pct, "
@@ -256,7 +317,8 @@ def _lines(db, where, args=()):
                 "material": o["bill_material"] if o["bill_material"] is not None else materials.get(o["id"], ""),
                 "weight_kg": o["bill_weight_kg"], "basis": o["rate_basis"] or "",
                 "rate": o["bill_rate"] if o["bill_rate"] is not None else o["rate"], "price_eur": o["price_eur"],
-                "amount_manual": o["bill_amount"], "invoice_id": o["invoice_id"], "parts": parts}
+                "amount_manual": o["bill_amount"], "invoice_id": o["invoice_id"], "parts": parts,
+                "status": o["status"], "oc": load_order_of(o)}
         tractors, trailers = [line["plate"]], [registration(o["trailer"])]
         for change in changes.get(o["id"], []):
             if change["kind"] == "Tractor change" and change["truck_id"]:
@@ -272,7 +334,11 @@ def _lines(db, where, args=()):
         line["missing"] = [label for label, bad in (("weight", per_tonne and not line["weight_kg"]), ("price", line["amount"] is None),
                                                     ("client", not line["client_id"])) if bad]
         result.append(line)
-    return result
+    if not merge:
+        for line in result:
+            line.pop("oc", None)
+        return result
+    return _merge_load_orders(db, result)
 
 
 def billing_state(db, data=None):
@@ -336,8 +402,11 @@ def save_line(db, data):
     if not values:
         raise ValueError("Nothing to save.")
     db.execute("UPDATE orders SET " + ",".join(f"{key}=?" for key in values) + " WHERE id=?", (*values.values(), order["id"]))
-    line = _lines(db, "o.id=?", (order["id"],))[0]
-    return {"line": line, "message": f"{order['number']} saved."}
+    oc = load_order_of(order)
+    lines = _lines(db, "(o.load_order=? OR o.number=?) AND o.status='Completed' AND o.invoice_id IS NULL", (oc, oc)) \
+        if oc else _lines(db, "o.id=?", (order["id"],))
+    line = next(l for l in lines if order["id"] in l["order_ids"])
+    return {"line": line, "message": f"{line['number']} saved."}
 
 
 def _money(value):
@@ -353,12 +422,14 @@ def create_invoice(db, data, user=""):
     if not ids:
         raise ValueError("Choose the trips of the invoice.")
     lines = _lines(db, f"o.id IN ({','.join('?' * len(ids))})", ids)
-    if len(lines) != len(ids):
+    if sum(len(line["order_ids"]) for line in lines) != len(ids):
         raise ValueError("A trip of this invoice no longer exists. Refresh and try again.")
     for line in lines:
         if line["invoice_id"]:
             raise ValueError(f"{line['number']} is already on an invoice.")
         if line["missing"]:
+            if line.get("wait"):
+                raise ValueError(f"{line['number']}: {line['wait']}.")
             raise ValueError(f"{line['number']}: enter the {' and '.join(line['missing'])} first.")
     all_issuers = issuers(db)
     keys = {(l["client_id"], l["period"], _issuer_for(l["carrier"], all_issuers)["id"],
@@ -440,7 +511,7 @@ def create_invoice(db, data, user=""):
                (iva_pct, index_pct, vat_type, account["iban"] if account else None, client_id))
     db.execute(f"UPDATE orders SET invoice_id=? WHERE id IN ({','.join('?' * len(ids))})", (invoice_id, *ids))
     return {"id": invoice_id, "number": number_text,
-            "message": f"Invoice {number_text} made: {len(ids)} trip{'s' if len(ids) > 1 else ''}, total {total:.2f} €."}
+            "message": f"Invoice {number_text} made: {len(lines)} trip{'s' if len(lines) > 1 else ''}, total {total:.2f} €."}
 
 
 def cancel_invoice(db, data, user=""):

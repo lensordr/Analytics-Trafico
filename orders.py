@@ -471,11 +471,11 @@ def repeat_pickup(db, order_id):
     return stamp(at)
 
 
-FIRST_ORDER_NUMBER = 1611  # Witruck's numbering went up to 1610; the app's own orders continue it.
+FIRST_ORDER_NUMBER = 16011  # Witruck's loading orders (Ordenes de carga) went up to 16010; the app's own orders continue it.
 
 
 def next_order_number(db):
-    """The number of a new order made in the app: 1611, 1612… (orders imported from Witruck keep their WT- number)."""
+    """The number of a new order made in the app: 16011, 16012… (orders imported from Witruck keep their WT- number)."""
     last = db.execute("SELECT max(CAST(number AS INTEGER)) FROM orders WHERE number GLOB '[0-9]*' "
                       "AND number NOT GLOB '*[^0-9]*'").fetchone()[0]
     return str(max(FIRST_ORDER_NUMBER, (last or 0) + 1))
