@@ -549,7 +549,25 @@ def create_order(db, data):
         values = {"id": order_id, "number": next_order_number(db), **values}
         db.execute("INSERT INTO orders ("+",".join(values)+") VALUES ("+",".join("?" for _ in values)+")",tuple(values.values()))
     save_stops(db, order_id, stops, plan, tokens)
+    remember_driver(db, truck["id"], driver["id"], stamp(pickup), order_id)
+    for stop in order_stop_rows(db, order_id):
+        if stop["kind"] == "Tractor change":
+            remember_driver(db, stop["truck_id"], stop["driver_id"], stop["pickup_at"] or stop["planned_at"], order_id)
     return order_id
+
+
+def remember_driver(db, truck_id, driver_id, start, order_id):
+    """The tractor's driver (Tractors, Daily planning) is the one of its latest assignment: an order, or the part of an
+    order it takes at a tractor change. An older trip entered later does not change it."""
+    if not truck_id or not driver_id:
+        return
+    later = db.execute("SELECT 1 FROM orders WHERE truck_id=? AND id!=? AND status!='Cancelled' AND pickup_at>? LIMIT 1",
+                       (truck_id, order_id, start)).fetchone() or \
+        db.execute("SELECT 1 FROM order_stops s JOIN orders o ON o.id=s.order_id WHERE s.kind='Tractor change' AND s.truck_id=? "
+                   "AND o.id!=? AND o.status!='Cancelled' AND COALESCE(s.pickup_at, s.planned_at)>? LIMIT 1",
+                   (truck_id, order_id, start)).fetchone()
+    if not later:
+        db.execute("UPDATE trucks SET driver_id=? WHERE id=?", (driver_id, truck_id))
 
 
 def order_stop_rows(db, order_id):
@@ -638,6 +656,8 @@ def assign_tractor(db, data):
             last = shift_stops(db, order, stops, after[0]["seq"], earliest)
             moved = f"; delivery now {parse_time(last['planned_at']).astimezone(ZONE):%d.%m %H:%M}"
     place = item(db, "locations", stop["location_id"])["city"]
+    if truck:
+        remember_driver(db, truck["id"], stop["driver_id"], stop["pickup_at"] or stamp(pickup), order["id"])
     if not truck:
         return {"message": f"No tractor chosen: the trailer waits in {place}."}
     return {"message": f"{truck['plate']} takes the trailer in {place} on {pickup.astimezone(ZONE):%d.%m %H:%M}{moved}."}

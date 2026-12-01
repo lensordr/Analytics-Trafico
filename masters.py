@@ -276,6 +276,15 @@ def save_master(db, kind, data):
             if booked and any(values[key] != row[key] for key in ("company","city","postal_code","country","address")):
                 raise ValueError("This location is used by an order. Add a new location to preserve order history. Coordinates can still be updated.")
         db.execute(f"UPDATE {kind} SET " + ",".join(f"{key}=?" for key in values) + " WHERE id=?", (*values.values(), row["id"]))
+        if kind == "trucks" and values["driver_id"] and values["driver_id"] != row.get("driver_id"):
+            # The tractor's new driver also drives its trips not started yet: its planned orders and the trailers it
+            # still has to pick up at a tractor change (that driver gets a new link).
+            driver = item(db, "drivers", values["driver_id"])
+            db.execute("UPDATE orders SET driver_id=?, driver_name=?, carrier=? WHERE truck_id=? AND status='Planned' "
+                       "AND driver_id IS NOT ?", (driver["id"], driver["name"], driver["carrier"], row["id"], driver["id"]))
+            db.execute("UPDATE order_stops SET driver_id=?, driver_token=NULL WHERE kind='Tractor change' AND truck_id=? "
+                       "AND picked_up_at IS NULL AND driver_id IS NOT ? AND order_id IN "
+                       "(SELECT id FROM orders WHERE status IN ('Planned', 'In transit'))", (driver["id"], row["id"], driver["id"]))
         if kind == "trailers":
             db.execute("UPDATE trucks SET trailer=? WHERE trailer_id=?", (values["plate"],row["id"]))
         return row["id"]

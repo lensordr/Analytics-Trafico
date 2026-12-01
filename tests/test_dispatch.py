@@ -1080,6 +1080,13 @@ class DispatchTests(unittest.TestCase):
             order = app.create_order(db,relay(truck_id=second))
             stops = app.order_stop_rows(db,order)
             self.assertEqual((stops[1]["kind"],stops[1]["truck_id"],stops[1]["driver_id"]),("Tractor change",second,second_driver))
+            # The tractor's driver follows its latest assignment, also at a tractor change.
+            self.assertEqual(app.item(db,"trucks",second)["driver_id"],second_driver)
+            other_driver = app.save_master(db,"drivers",{"name":"Other Driver","carrier":"Malcom Trans"})
+            truck = app.item(db,"trucks",second)
+            app.save_master(db,"trucks",{**truck,"driver_id":other_driver})
+            self.assertEqual(app.order_stop_rows(db,order)[1]["driver_id"],other_driver)  # its trailer to pick up: the new driver
+            app.save_master(db,"trucks",{**truck,"driver_id":second_driver})
         with connect(self.database) as db:
             # The first tractor is free after leaving the trailer at the base; the second one is busy until delivery.
             free = dict(self.manual_payload(trailer="",trailer_id="",pickup_at="2030-01-07T16:00",unloading_arrive_at="2030-01-07T20:00"))
