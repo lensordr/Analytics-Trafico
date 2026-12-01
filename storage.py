@@ -512,6 +512,8 @@ def initialize(target):
                                     ("locations", "vat_pct", "REAL"),
                                     # Where an issuer's numbering continues (e.g. 581 in 2026 after V-580-2026).
                                     ("billing_issuers", "next_seq", "INTEGER"), ("billing_issuers", "next_seq_year", "TEXT"),
+                                    # A cancelled invoice to correct: the next invoice of its issuer takes its number.
+                                    ("invoices", "reuse_number", "INTEGER NOT NULL DEFAULT 0"),
                                     # Witruck's loading order (OC) of a route: the client is invoiced per OC.
                                     ("orders", "load_order", "TEXT"),
                                     # Km the client is invoiced: Witruck's OC distance; the loading → unloading km

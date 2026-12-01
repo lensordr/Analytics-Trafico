@@ -8,7 +8,8 @@ Who issues is found from the carrier of the order: a carrier with its own issuer
 The weight of every trip is entered by hand here; the price comes from the order's rate (copied from the
 client's tariff), so per-tonne prices follow the weight. Km, material, rate and the line total can be changed
 before the invoice is made. An invoice keeps a copy of everything printed on it, so later changes never alter
-it; a cancelled invoice keeps its number and puts its trips back to Pending.
+it; a cancelled invoice puts its trips back to Pending and either keeps its number (cancelled for good) or frees it
+for the corrected invoice.
 """
 from datetime import date, datetime
 import json
@@ -112,7 +113,12 @@ def issuers(db):
 
 
 def _next_seq(db, issuer, year):
-    """The next invoice number of an issuer in a year: after its last one, or where the office said it continues."""
+    """The next invoice number of an issuer in a year: the number of an invoice cancelled to be corrected, else after
+    its last one, or where the office said it continues."""
+    free = db.execute("SELECT min(seq) FROM invoices WHERE issuer_id=? AND year=? AND status='Cancelled' AND reuse_number=1",
+                      (issuer["id"], year)).fetchone()[0]
+    if free:
+        return free
     last = db.execute("SELECT max(seq) FROM invoices WHERE issuer_id=? AND year=?", (issuer["id"], year)).fetchone()[0] or 0
     start = issuer.get("next_seq") if issuer.get("next_seq_year") == year and issuer.get("next_seq") else 1
     return max(last + 1, start)
@@ -518,6 +524,11 @@ def create_invoice(db, data, user=""):
     if not issuer["own"]:
         issuer_data["on_behalf_by"] = {"name": own["name"], "nif": own["nif"]}
     client_data = {k: client.get(k) or "" for k in ("company", "nif", "address", "postal_code", "city", "country")}
+    # The corrected invoice takes the number of the one cancelled for it, which goes away.
+    replaced = db.execute("SELECT id FROM invoices WHERE issuer_id=? AND year=? AND seq=? AND status='Cancelled'",
+                          (issuer["id"], year, seq)).fetchone()
+    if replaced:
+        db.execute("DELETE FROM invoices WHERE id=?", (replaced[0],))
     printed = [{k: line[k] for k in ("number", "day", "from", "to", "reference", "unload_reference", "km", "material",
                                      "weight_kg", "basis", "rate", "amount", "amount_manual", "plate", "vehicles")}
                for line in sorted(lines, key=lambda l: (l["day"], l["number"]))]
@@ -530,6 +541,8 @@ def create_invoice(db, data, user=""):
          json.dumps(issuer_data), json.dumps(client_data), stamp(datetime.now(UTC)), user, due_day, period,
          index_pct, index_amount, vat_type, vat_note))
     invoice_id = cursor.lastrowid
+    if replaced:
+        db.execute("UPDATE orders SET invoice_id=NULL WHERE invoice_id=?", (replaced[0],))
     # The client's next invoice offers the same IVA (e.g. 0% for a client in another EU country).
     db.execute("UPDATE locations SET vat_pct=?, index_pct=?, vat_type=COALESCE(?, vat_type), bank_iban=COALESCE(?, bank_iban) WHERE id=?",
                (iva_pct, index_pct, vat_type, account["iban"] if account else None, client_id))
@@ -539,13 +552,18 @@ def create_invoice(db, data, user=""):
 
 
 def cancel_invoice(db, data, user=""):
-    """Cancel an invoice: it keeps its number (marked cancelled) and its trips go back to Pending."""
+    """Cancel an invoice: its trips go back to Pending. To correct it (reuse), the next invoice of its issuer takes its
+    number; otherwise the number stays cancelled for good."""
     row = _invoice(db, data.get("id"))
     if row["status"] == "Cancelled":
         raise ValueError(f"{row['number']} is already cancelled.")
-    db.execute("UPDATE invoices SET status='Cancelled', cancelled_at=?, cancelled_by=? WHERE id=?",
-               (stamp(datetime.now(UTC)), user, row["id"]))
+    reuse = bool(data.get("reuse"))
+    db.execute("UPDATE invoices SET status='Cancelled', cancelled_at=?, cancelled_by=?, reuse_number=? WHERE id=?",
+               (stamp(datetime.now(UTC)), user, int(reuse), row["id"]))
     db.execute("UPDATE orders SET invoice_id=NULL WHERE invoice_id=?", (row["id"],))
+    if reuse:
+        return {"message": f"{row['number']} cancelled: its trips are Pending again; correct them and the next invoice "
+                           f"is {row['number']} again."}
     return {"message": f"{row['number']} cancelled; its trips are Pending again."}
 
 
@@ -701,7 +719,6 @@ def invoice_pdf(db, invoice_id):
         title = f"{_day(line['day'])} · Transporte {line['from']} → {line['to']}"
         details = " · ".join(p for p in (line.get("material"), f"Ref. {line['reference']}" if line.get("reference") else "",
                                          f"Ref. descarga {line['unload_reference']}" if line.get("unload_reference") else "",
-                                         f"{line['km']:.0f} km" if line.get("km") else "",
                                          ("Tractora " + line["vehicles"].replace(" / ", " · Remolque ")) if line.get("vehicles")
                                          else line.get("plate", ""),
                                          line["number"]) if p)
