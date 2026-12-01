@@ -1028,6 +1028,8 @@ class DispatchTests(unittest.TestCase):
             base = self.add_location(db,"Base",41.65,-0.88)
             second_driver = app.save_master(db,"drivers",{"name":"Second Driver","carrier":"Malcom Trans"})
             second = app.save_master(db,"trucks",{"plate":"RELAY-2","trailer":"","driver_id":second_driver,"operation":"International"})
+            own = app.save_master(db,"trailers",{"plate":"OWN-TRL","notes":""})
+            db.execute("UPDATE trucks SET trailer_id=?, trailer='OWN-TRL' WHERE id=?",(own,second))
             third = app.save_master(db,"trucks",{"plate":"OTHER-3","trailer":"","driver_id":"","operation":"Local"})
         relay = lambda **extra: self.manual_payload(trailer_id=self.trailer,
             via=[{"kind":"Tractor change","location_id":base,"handling_hours":0.5,"arrive_at":"2030-01-07T14:00",**extra}])
@@ -1070,9 +1072,13 @@ class DispatchTests(unittest.TestCase):
         with connect(self.database) as db:
             self.assertEqual(app.item(db,"trucks",second)["trailer_id"],self.trailer)  # the trailer is on the second tractor
             self.assertIsNone(app.item(db,"trucks",self.truck)["trailer_id"])
+            # The second tractor's own trailer stays parked at the base, not lost.
+            self.assertEqual(app.item(db,"trailers",own)["parked_location_id"],base)
             app.set_stop_status(db,{"order_id":order,"seq":2,"done":False})
         with connect(self.database) as db:
             self.assertEqual(app.item(db,"trucks",self.truck)["trailer_id"],self.trailer)  # undo: back on the first one
+            self.assertEqual(app.item(db,"trucks",second)["trailer_id"],own)  # and the second one has its own again
+            self.assertIsNone(app.item(db,"trailers",own)["parked_location_id"])
             # Tractor chosen later (or changed) while the order is on its way; the new driver gets a new link.
             # The tractor that left it may take it again, when it is free (here it has another order then).
             with self.assertRaisesRegex(ValueError,"TEST-001 is already on"):

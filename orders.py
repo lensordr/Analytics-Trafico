@@ -561,10 +561,15 @@ def park_trailer(db, trailer_id, location_id, at):
         db.execute("UPDATE trailers SET parked_location_id=?, parked_at=? WHERE id=?", (location_id, at, trailer_id))
 
 
-def attach_trailer(db, truck_id, trailer_id, plates):
-    """The trailer is now physically on this tractor: not parked, and the tractor's current trailer."""
+def attach_trailer(db, truck_id, trailer_id, plates, place=None, at=None):
+    """The trailer is now physically on this tractor: not parked, and the tractor's current trailer. The trailer the
+    tractor had until now stays parked where it hooks the new one (`place`), so it is not lost."""
     if trailer_id:
         plate = plates[trailer_id]
+        if place and truck_id:
+            old = db.execute("SELECT trailer_id FROM trucks WHERE id=?", (truck_id,)).fetchone()
+            if old and old[0] and old[0] != trailer_id:
+                park_trailer(db, old[0], place, at)
         db.execute("UPDATE trailers SET parked_location_id=NULL, parked_at=NULL WHERE id=?", (trailer_id,))
         # A trailer is on one tractor at a time: another tractor that had it as current trailer loses it.
         db.execute("UPDATE trucks SET trailer_id=NULL, trailer='' WHERE trailer_id=? AND id!=?", (trailer_id, truck_id))
@@ -665,7 +670,7 @@ def pick_up_trailer(db, order, stops, stop, at):
     plates = {row["id"]: row["plate"] for row in db.execute("SELECT id, plate FROM trailers")}
     db.execute("UPDATE order_stops SET picked_up_at=? WHERE id=?", (stamp(at), stop["id"]))
     stop["picked_up_at"] = stamp(at)
-    attach_trailer(db, stop["truck_id"], trailer_at(order, stops, stop["seq"] + 1), plates)
+    attach_trailer(db, stop["truck_id"], trailer_at(order, stops, stop["seq"] + 1), plates, stop["location_id"], stamp(at))
 
 
 def shift_stops(db, order, stops, seq, new):
@@ -804,18 +809,18 @@ def set_stop_status(db, data):
         db.execute("UPDATE order_stops SET status='Done', done_at=?, driver_done_at=? WHERE id=?", (stamp(at), stamp(at), stop["id"]))
         stop.update(status="Done", done_at=stamp(at))
         if seq == 1:
-            attach_trailer(db, order["truck_id"], order["trailer_id"], plates)
+            attach_trailer(db, order["truck_id"], order["trailer_id"], plates, stop["location_id"], stamp(at))
         relay = next((s for s in stops if s["seq"] == seq - 1 and s["kind"] == "Tractor change"), None)
         if relay and relay["truck_id"] and not relay.get("picked_up_at"):
             pick_up_trailer(db, order, stops, relay, max(parse_time(relay.get("pickup_at") or relay["done_at"]), parse_time(relay["done_at"])))
         if stop["kind"] == "Trailer swap":
             park_trailer(db, stop["drop_trailer_id"], stop["location_id"], stamp(at))
-            attach_trailer(db, segment_truck(order, stops, seq - 1), stop["pick_trailer_id"], plates)
+            attach_trailer(db, segment_truck(order, stops, seq - 1), stop["pick_trailer_id"], plates, stop["location_id"], stamp(at))
         if stop["kind"] == "Tractor change":
             trailer_now = trailer_at(order, stops, seq)
             if stop["truck_id"] and (not stop.get("pickup_at") or parse_time(stop["pickup_at"]) <= at):
                 # Handed over on the spot: the next tractor has it now.
-                attach_trailer(db, stop["truck_id"], trailer_now, plates)
+                attach_trailer(db, stop["truck_id"], trailer_now, plates, stop["location_id"], stamp(at))
                 db.execute("UPDATE order_stops SET picked_up_at=? WHERE id=?", (stamp(at), stop["id"]))
             else:
                 # Nobody takes it yet: it waits, loaded, where it was left.
@@ -841,7 +846,12 @@ def set_stop_status(db, data):
                            (here, stop["pick_trailer_id"]))
         if stop["kind"] == "Tractor change":
             db.execute("UPDATE order_stops SET picked_up_at=NULL WHERE id=?", (stop["id"],))
-            # Back on the tractor that brought it.
+            # Back on the tractor that brought it; the next tractor gets back the trailer it left here then.
+            if stop["truck_id"] and stop.get("picked_up_at"):
+                left = db.execute("SELECT id FROM trailers WHERE parked_location_id=? AND parked_at=? AND id!=?",
+                                  (stop["location_id"], stop["picked_up_at"], trailer_at(order, stops, seq) or 0)).fetchone()
+                if left:
+                    attach_trailer(db, stop["truck_id"], left[0], plates)
             attach_trailer(db, segment_truck(order, stops, seq - 1), trailer_at(order, stops, seq), plates)
         message = f"{stop['kind']} in {place} set back to planned."
     done = [s for s in stops if s["status"] == "Done"]
