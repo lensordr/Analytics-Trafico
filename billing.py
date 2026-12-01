@@ -16,7 +16,7 @@ import re
 from pathlib import Path
 
 from common import item, text
-from orders import order_stop_rows, tractor_km
+from orders import missing_leg, order_stop_rows, tractor_km
 from deca import settings as company_settings, _pdf_text, _wrap
 from planner import UTC, ZONE, number, parse_time, stamp
 
@@ -209,6 +209,27 @@ def line_amount(line):
     return line["price_eur"]  # per hour: the total entered on the order
 
 
+def client_km(db, order):
+    """Km of the trip as the client sees it, from the loading to the unloading: Witruck's OC distance, else the
+    order's route without the detours to leave or pick up a trailer (parked at the base, swapped), calculated once."""
+    if order.get("oc_km") is not None:
+        return round(order["oc_km"])
+    if order.get("direct_km") is not None:
+        return round(order["direct_km"])
+    stops = order_stop_rows(db, order["id"])
+    if not any(stop["kind"] in ("Tractor change", "Trailer swap") for stop in stops):
+        return round(order.get("distance_km") or 0)
+    places = [stop["location_id"] for stop in stops if stop["kind"] in ("Loading", "Unloading")]
+    truck = item(db, "trucks", order["truck_id"])
+    total = 0.0
+    for a, b in zip(places, places[1:]):
+        leg = missing_leg(item(db, "locations", a), item(db, "locations", b), truck)
+        total += leg[0] if leg else 0
+    total = round(total, 1)
+    db.execute("UPDATE orders SET direct_km=? WHERE id=?", (total, order["id"]))
+    return round(total)
+
+
 def load_order_of(order):
     """The loading order (OC) a trip belongs to: Witruck's OC of an imported route, or the order's own number for the
     orders made in the app (16011… continue the OC numbering)."""
@@ -249,7 +270,9 @@ def _merge_load_orders(db, lines):
         line = dict(first)
         line.update(number=f"OC {oc}", oc=oc, order_ids=[l["order_id"] for l in parts], routes=[l["number"] for l in parts],
                     to=last["to"], unload_reference=last["unload_reference"] or first["unload_reference"],
-                    km=round(sum(l["km"] or 0 for l in parts)),
+                    # Typed km first, else the OC's distance (the same on all its routes), else the routes' km.
+                    km=next((l["km"] for l in parts if l["km_typed"]),
+                            round(first["oc_km"]) if first["oc_km"] is not None else round(sum(l["km"] or 0 for l in parts))),
                     vehicles=" · ".join(dict.fromkeys(l["vehicles"] for l in parts if l["vehicles"])),
                     parts=[p for l in parts for p in l["parts"]],
                     invoice_id=next((l["invoice_id"] for l in parts if l["invoice_id"]), None))
@@ -313,7 +336,8 @@ def _lines(db, where, args=(), merge=True):
                 "loading_id": o["loading_id"], "truck_id": o["truck_id"], "plate": registration(plates.get(o["truck_id"]) or o["plate"]),
                 "carrier": o["carrier"], "from": f"{o['from_company']} ({o['from_city']})", "to": f"{o['to_company']} ({o['to_city']})",
                 "reference": o.get("reference") or "", "unload_reference": o.get("unload_reference") or "",
-                "km": o["bill_km"] if o["bill_km"] is not None else round(o["distance_km"] or 0),
+                "km": o["bill_km"] if o["bill_km"] is not None else client_km(db, o),
+                "km_typed": o["bill_km"] is not None, "oc_km": o.get("oc_km"),
                 "material": o["bill_material"] if o["bill_material"] is not None else materials.get(o["id"], ""),
                 "weight_kg": o["bill_weight_kg"], "basis": o["rate_basis"] or "",
                 "rate": o["bill_rate"] if o["bill_rate"] is not None else o["rate"], "price_eur": o["price_eur"],
