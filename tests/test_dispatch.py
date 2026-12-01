@@ -423,7 +423,7 @@ class DispatchTests(unittest.TestCase):
         with connect(self.database) as db:
             app.create_order(db,self.payload)
         with connect(self.database) as db:
-            with self.assertRaisesRegex(ValueError,"still has planned orders: MT-2030-000001"):
+            with self.assertRaisesRegex(ValueError,"still has planned orders: 1611"):
                 app.archive_master(db,"trucks",{"id":self.truck,"reason":"Sold"})
             spare = app.save_master(db,"trucks",{"plate":"SPARE-1","operation":"Local"})
             with self.assertRaisesRegex(ValueError,"Choose a reason"):
@@ -686,20 +686,25 @@ class DispatchTests(unittest.TestCase):
                 billing.create_invoice(db,{"order_ids":ids[:2]})
             billing.save_issuer(db,{**own,"name":"Malcom Trans S.L.","nif":"B99999999","iban":"ES00 1234","address":"Calle Mayor 1","postal_code":"08100","city":"Mollet"})
             made = billing.create_invoice(db,{"order_ids":ids[:2],"issue_date":"2030-02-01"})
-            self.assertEqual(made["number"],"MT-2030-0001")
+            self.assertEqual(made["number"],"MT-1-2030")
             invoice = db.execute("SELECT * FROM invoices WHERE id=?",(made["id"],)).fetchone()
+            # Numbering that continues an earlier one (V-580-2026 → V-581-2026), only in its year, never backwards.
+            self.assertEqual(billing._next_seq(db,{"id":invoice["issuer_id"],"next_seq":581,"next_seq_year":"2030"},"2030"),581)
+            self.assertEqual(billing._next_seq(db,{"id":invoice["issuer_id"],"next_seq":581,"next_seq_year":"2029"},"2030"),2)
+            self.assertEqual(billing._next_seq(db,{"id":invoice["issuer_id"],"next_seq":1,"next_seq_year":"2030"},"2030"),2)
+            self.assertEqual(billing.invoice_number("V",581,"2026"),"V-581-2026")
             self.assertEqual((invoice["base"],invoice["iva"],invoice["irpf"],invoice["total"]),(970.0,203.7,0.0,1173.7))
             state = billing.billing_state(db)
             self.assertEqual([g["month"] for g in state["pending"]],["2030-02"])  # January is Done
             with self.assertRaisesRegex(ValueError,"already on an invoice"):
                 billing.save_line(db,{"order_id":ids[0],"weight_kg":1})
             name, pdf = billing.invoice_pdf(db,made["id"])
-            self.assertEqual(name,"Factura-MT-2030-0001.pdf")
-            self.assertTrue(pdf.startswith(b"%PDF") and b"MT-2030-0001" in pdf and b"1.173,70" in pdf)
+            self.assertEqual(name,"Factura-MT-1-2030.pdf")
+            self.assertTrue(pdf.startswith(b"%PDF") and b"MT-1-2030" in pdf and b"1.173,70" in pdf)
             # An autónomo working through MalcomTrans: its own series, IVA 21% and IRPF 1%, issued on its behalf.
             billing.save_issuer(db,{"carrier":"Test Carrier","name":"Test Autonomo","nif":"X1234567L","series":"TA","iva_pct":21,"irpf_pct":1,"address":"Calle 2","city":"Sabadell"})
             made2 = billing.create_invoice(db,{"order_ids":[ids[2]],"issue_date":"2030-03-01"})
-            self.assertEqual(made2["number"],"TA-2030-0001")
+            self.assertEqual(made2["number"],"TA-1-2030")
             invoice = db.execute("SELECT * FROM invoices WHERE id=?",(made2["id"],)).fetchone()
             self.assertEqual((invoice["base"],invoice["iva"],invoice["irpf"],invoice["total"]),(480.0,100.8,4.8,576.0))
             self.assertIn(b"en nombre y por cuenta de Test Autonomo",billing.invoice_pdf(db,made2["id"])[1])
@@ -707,7 +712,7 @@ class DispatchTests(unittest.TestCase):
             billing.cancel_invoice(db,{"id":made["id"]})
             self.assertEqual([len(g["lines"]) for g in billing.billing_state(db)["pending"]],[2])
             again = billing.create_invoice(db,{"order_ids":ids[:2],"issue_date":"2030-03-02"})
-            self.assertEqual(again["number"],"TA-2030-0002")  # their carrier has its own issuer since
+            self.assertEqual(again["number"],"TA-2-2030")  # their carrier has its own issuer since
             self.assertEqual(db.execute("SELECT status FROM invoices WHERE id=?",(made["id"],)).fetchone()[0],"Cancelled")
 
     def test_notebook_planning_overlap_and_move(self):
@@ -1387,7 +1392,7 @@ class DispatchTests(unittest.TestCase):
             first=app.create_order(db,self.payload)
         with connect(self.database) as db:
             order=app.item(db,"orders",first)
-            self.assertEqual(order["number"],"MT-2030-000001")
+            self.assertEqual(order["number"],"1611")  # continues Witruck's numbering (1610)
             with self.assertRaisesRegex(ValueError,"already assigned"):
                 app.create_order(db,self.payload)
         with connect(self.database) as db:

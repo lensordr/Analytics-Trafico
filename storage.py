@@ -509,7 +509,9 @@ def initialize(target):
                                     # A parked trailer: when the next tractor takes it (planned) and when it did.
                                     ("order_stops", "pickup_at", "TEXT"), ("order_stops", "picked_up_at", "TEXT"),
                                     ("locations", "index_pct", "REAL"),
-                                    ("locations", "vat_pct", "REAL")):
+                                    ("locations", "vat_pct", "REAL"),
+                                    # Where an issuer's numbering continues (e.g. 581 in 2026 after V-580-2026).
+                                    ("billing_issuers", "next_seq", "INTEGER"), ("billing_issuers", "next_seq_year", "TEXT")):
             if column not in {row["name"].lower() for row in db.execute(f"PRAGMA table_info({table})")}:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
                 added.add(column)

@@ -101,7 +101,26 @@ def issuers(db):
         company = company_settings(db)
         db.execute("INSERT INTO billing_issuers (carrier, name, nif, series, own, contact, registry) VALUES ('MalcomTrans', ?, ?, 'MT', 1, ?, ?)",
                    (company["carrier_name"] or "MalcomTrans", company["carrier_nif"], OWN_CONTACT, OWN_REGISTRY))
-    return [_issuer_row(row) for row in db.execute("SELECT * FROM billing_issuers ORDER BY own DESC, name COLLATE NOCASE")]
+    year = datetime.now(ZONE).strftime("%Y")
+    result = []
+    for row in db.execute("SELECT * FROM billing_issuers ORDER BY own DESC, name COLLATE NOCASE"):
+        issuer = _issuer_row(row)
+        issuer["next_number"] = _next_seq(db, issuer, year)
+        issuer["next_invoice"] = invoice_number(issuer["series"], issuer["next_number"], year)
+        result.append(issuer)
+    return result
+
+
+def _next_seq(db, issuer, year):
+    """The next invoice number of an issuer in a year: after its last one, or where the office said it continues."""
+    last = db.execute("SELECT max(seq) FROM invoices WHERE issuer_id=? AND year=?", (issuer["id"], year)).fetchone()[0] or 0
+    start = issuer.get("next_seq") if issuer.get("next_seq_year") == year and issuer.get("next_seq") else 1
+    return max(last + 1, start)
+
+
+def invoice_number(series, seq, year):
+    """V-581-2026: series, number, year."""
+    return f"{series}-{seq}-{year}"
 
 
 def save_issuer(db, data):
@@ -112,6 +131,10 @@ def save_issuer(db, data):
               "series": text(data, "series", True, 12).upper().replace(" ", ""),
               "iva_pct": number(data, "iva_pct", 21, 0, 30), "irpf_pct": number(data, "irpf_pct", 0, 0, 30),
               "contact": text(data, "contact", False, 200), "registry": text(data, "registry", False, 300)}
+    if data.get("next_number") not in (None, ""):
+        # The number the next invoice of this year takes (an invoice never reuses a number already issued).
+        values["next_seq"] = int(number(data, "next_number", 1, 1, 999999))
+        values["next_seq_year"] = datetime.now(ZONE).strftime("%Y")
     if "accounts" in data or any(key.startswith("acc_iban_") for key in data):
         accounts = _read_accounts(data)
         values["accounts"] = json.dumps(accounts)
@@ -378,8 +401,8 @@ def create_invoice(db, data, user=""):
     irpf_pct = number(data, "irpf_pct", issuer["irpf_pct"], 0, 30)
     index_pct = number(data, "index_pct", client.get("index_pct") or 0, -50, 100)
     year = issue_day[:4]
-    seq = (db.execute("SELECT max(seq) FROM invoices WHERE issuer_id=? AND year=?", (issuer["id"], year)).fetchone()[0] or 0) + 1
-    invoice_number = f"{issuer['series']}-{year}-{seq:04d}"
+    seq = _next_seq(db, issuer, year)
+    number_text = invoice_number(issuer["series"], seq, year)
     trips = _money(sum(line["amount"] for line in lines))
     index_amount = _money(trips * index_pct / 100)
     base = _money(trips + index_amount)
@@ -407,7 +430,7 @@ def create_invoice(db, data, user=""):
         "INSERT INTO invoices (issuer_id, series, year, seq, number, issue_date, month, client_id, client, truck_id, plate, "
         "base, iva_pct, iva, irpf_pct, irpf, total, notes, lines, issuer_data, client_data, status, created_at, created_by, due_date, "
         "period, index_pct, index_amount, vat_type, vat_note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Issued',?,?,?,?,?,?,?,?)",
-        (issuer["id"], issuer["series"], year, seq, invoice_number, issue_day, month, client_id, client["company"], truck_id,
+        (issuer["id"], issuer["series"], year, seq, number_text, issue_day, month, client_id, client["company"], truck_id,
          ", ".join(plates), base, iva_pct, iva, irpf_pct, irpf, total, text(data, "notes", False, 500), json.dumps(printed),
          json.dumps(issuer_data), json.dumps(client_data), stamp(datetime.now(UTC)), user, due_day, period,
          index_pct, index_amount, vat_type, vat_note))
@@ -416,8 +439,8 @@ def create_invoice(db, data, user=""):
     db.execute("UPDATE locations SET vat_pct=?, index_pct=?, vat_type=COALESCE(?, vat_type), bank_iban=COALESCE(?, bank_iban) WHERE id=?",
                (iva_pct, index_pct, vat_type, account["iban"] if account else None, client_id))
     db.execute(f"UPDATE orders SET invoice_id=? WHERE id IN ({','.join('?' * len(ids))})", (invoice_id, *ids))
-    return {"id": invoice_id, "number": invoice_number,
-            "message": f"Invoice {invoice_number} made: {len(ids)} trip{'s' if len(ids) > 1 else ''}, total {total:.2f} €."}
+    return {"id": invoice_id, "number": number_text,
+            "message": f"Invoice {number_text} made: {len(ids)} trip{'s' if len(ids) > 1 else ''}, total {total:.2f} €."}
 
 
 def cancel_invoice(db, data, user=""):

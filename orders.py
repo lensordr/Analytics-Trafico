@@ -471,6 +471,16 @@ def repeat_pickup(db, order_id):
     return stamp(at)
 
 
+FIRST_ORDER_NUMBER = 1611  # Witruck's numbering went up to 1610; the app's own orders continue it.
+
+
+def next_order_number(db):
+    """The number of a new order made in the app: 1611, 1612… (orders imported from Witruck keep their WT- number)."""
+    last = db.execute("SELECT max(CAST(number AS INTEGER)) FROM orders WHERE number GLOB '[0-9]*' "
+                      "AND number NOT GLOB '*[^0-9]*'").fetchone()[0]
+    return str(max(FIRST_ORDER_NUMBER, (last or 0) + 1))
+
+
 def create_order(db, data):
     # All reads and checks first, then every write at the end: on Turso the writes go out as one batch.
     begin_write(db)
@@ -536,7 +546,7 @@ def create_order(db, data):
     if data.get("id"):
         db.execute("UPDATE orders SET " + ",".join(f"{key}=?" for key in values)+" WHERE id=?",(*values.values(),order_id))
     else:
-        values = {"id": order_id, "number": f"MT-{pickup.astimezone(ZONE).year}-{order_id:06d}", **values}
+        values = {"id": order_id, "number": next_order_number(db), **values}
         db.execute("INSERT INTO orders ("+",".join(values)+") VALUES ("+",".join("?" for _ in values)+")",tuple(values.values()))
     save_stops(db, order_id, stops, plan, tokens)
     return order_id
