@@ -708,19 +708,18 @@ class DispatchTests(unittest.TestCase):
             invoice = db.execute("SELECT * FROM invoices WHERE id=?",(made2["id"],)).fetchone()
             self.assertEqual((invoice["base"],invoice["iva"],invoice["irpf"],invoice["total"]),(480.0,100.8,4.8,576.0))
             self.assertIn(b"en nombre y por cuenta de Test Autonomo",billing.invoice_pdf(db,made2["id"])[1])
-            # Cancelled: the number stays used, the trips are Pending again.
+            # Cancelled: the invoice is deleted, the trips are Pending again and the number is free.
             billing.cancel_invoice(db,{"id":made["id"]})
+            self.assertIsNone(db.execute("SELECT 1 FROM invoices WHERE id=?",(made["id"],)).fetchone())
             self.assertEqual([len(g["lines"]) for g in billing.billing_state(db)["pending"]],[2])
             again = billing.create_invoice(db,{"order_ids":ids[:2],"issue_date":"2030-03-02"})
             self.assertEqual(again["number"],"TA-2-2030")  # their carrier has its own issuer since
-            self.assertEqual(db.execute("SELECT status FROM invoices WHERE id=?",(made["id"],)).fetchone()[0],"Cancelled")
-            # Cancelled to correct it: the corrected invoice takes the same number and the cancelled one goes.
-            billing.cancel_invoice(db,{"id":again["id"],"reuse":True})
+            # The first free number: a deleted invoice in the middle is taken by the next invoice.
             issuer = next(i for i in billing.issuers(db) if i["series"]=="TA")
-            self.assertEqual(billing._next_seq(db,issuer,"2030"),2)
-            fixed = billing.create_invoice(db,{"order_ids":ids[:2],"issue_date":"2030-03-03"})
-            self.assertEqual(fixed["number"],"TA-2-2030")
-            self.assertIsNone(db.execute("SELECT 1 FROM invoices WHERE id=?",(again["id"],)).fetchone())
+            billing.cancel_invoice(db,{"id":made2["id"]})
+            self.assertEqual(billing._next_seq(db,issuer,"2030"),1)
+            fixed = billing.create_invoice(db,{"order_ids":[ids[2]],"issue_date":"2030-03-03"})
+            self.assertEqual(fixed["number"],"TA-1-2030")
             self.assertEqual(billing._next_seq(db,issuer,"2030"),3)
 
     def test_notebook_planning_overlap_and_move(self):
