@@ -214,7 +214,8 @@ def save_master(db, kind, data):
         values.update(lat=None, lon=None, geo_label=text(data, "geo_label", False, 400))
         # Profile fields: an older open form may not send them, so keep what is saved.
         saved = item(db, "locations", data["id"]) if data.get("id") else {}
-        for key, limit in (("kind", 40), ("contact_name", 200), ("phone", 60), ("email", 200), ("notes", 2000), ("nif", 30)):
+        for key, limit in (("kind", 40), ("contact_name", 200), ("phone", 60), ("email", 200), ("notes", 2000), ("nif", 30),
+                           ("alias", 200)):
             values[key] = text(data, key, False, limit) if key in data else saved.get(key, "")
         values["nif"] = values["nif"].upper().replace(" ", "")
         values["transport_company"] = (1 if data.get("transport_company") else 0) if "transport_company" in data \

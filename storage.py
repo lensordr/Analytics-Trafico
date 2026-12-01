@@ -509,6 +509,8 @@ def initialize(target):
                                     # A parked trailer: when the next tractor takes it (planned) and when it did.
                                     ("order_stops", "pickup_at", "TEXT"), ("order_stops", "picked_up_at", "TEXT"),
                                     ("locations", "index_pct", "REAL"),
+                                    # Other names the office searches a place by (e.g. "Celsa" for the Castellbisbal site).
+                                    ("locations", "alias", "TEXT NOT NULL DEFAULT ''"),
                                     ("locations", "vat_pct", "REAL"),
                                     # Where an issuer's numbering continues (e.g. 581 in 2026 after V-580-2026).
                                     ("billing_issuers", "next_seq", "INTEGER"), ("billing_issuers", "next_seq_year", "TEXT"),

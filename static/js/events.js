@@ -177,7 +177,7 @@ document.addEventListener('search-select-new',event=>{const form=event.target.cl
   if(['loading_id','unloading_id','client_id'].includes(name))openMaster('locations',null,{draft:orderData(form),slot:name,prefill:newPlace(name,value)});});
 // Plain-text filters keep working as typed; these lists only recommend values.
 suggestSources.plates=()=>[...state.trucks.map(t=>t.plate),...state.orders.map(o=>o.plate)];
-suggestSources.places=()=>state.locations.flatMap(p=>[p.city,p.company,p.postal_code,placeLabel(p)]);
+suggestSources.places=()=>state.locations.flatMap(p=>[p.city,p.company,p.postal_code,placeLabel(p),...(p.alias?[p.alias]:[])]);
 $('#close-modal').addEventListener('click',()=>$('#modal').close());
 // A click outside the window (on the dark background) closes it, unless something was typed in a form there:
 // a half-filled order is never lost by a stray click. A drag that starts inside (selecting text) does not close it.

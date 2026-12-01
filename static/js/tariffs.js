@@ -8,7 +8,7 @@ const TARIFF_ROWS=300;
 
 // ---------------------------------------------------------------- Location pickers (searchable: there are many)
 // `first`: [{id, hint}] shown at the top with a ★ (unloadings of saved routes from the chosen loading).
-function locationEntries(first=[]){const top=new Map(first.map(s=>[s.id,s.hint]));const all=state.locations.map(p=>({id:p.id,label:placeLabel(p),hint:top.has(p.id)?'★ '+top.get(p.id):[p.address,kindLabel(p.kind)].filter(Boolean).join(' · ')})).sort((a,b)=>a.label.localeCompare(b.label,'es'));
+function locationEntries(first=[]){const top=new Map(first.map(s=>[s.id,s.hint]));const all=state.locations.map(p=>({id:p.id,label:placeLabel(p),hint:[top.has(p.id)?'★ '+top.get(p.id):'',p.alias?'alias '+p.alias:'',top.has(p.id)?'':p.address,top.has(p.id)?'':kindLabel(p.kind)].filter(Boolean).join(' · ')})).sort((a,b)=>a.label.localeCompare(b.label,'es'));
   return [...all.filter(e=>top.has(e.id)),...all.filter(e=>!top.has(e.id))];}
 function locationPicker(label,name,value,settings={},first=[]){return searchSelectField(label,name,locationEntries(first),value,{empty:'Choose a location',placeholder:'Search city, company or postal code…',noResults:'No matching location. Add it with ＋ New.',...settings});}
 // Unloadings of the saved routes (active tariffs) that start at this loading point.
@@ -34,7 +34,7 @@ function orderPriceLine(o){const amount=orderAmount(o);if(amount==null&&!o.rate_
 
 // ---------------------------------------------------------------- Tariffs tab
 const searchWords=value=>searchNorm(value||'').split(' ').filter(Boolean);
-const placeTerms=id=>{const p=getLocation(id);return p?searchNorm([placeLabel(p),p.company,p.city,p.postal_code,p.address].join(' ')):'';};
+const placeTerms=id=>{const p=getLocation(id);return p?searchNorm([placeLabel(p),p.company,p.city,p.postal_code,p.address,p.alias].join(' ')):'';};
 // Every typed word must appear (any order): Client, Loading point, Unloading point and Search narrow the list together.
 function tariffMatches(t){if(tariffFilters.client&&String(t.client_id)!==tariffFilters.client)return false;if(tariffFilters.kind&&(!!getLocation(t.client_id)?.transport_company)!==(tariffFilters.kind==='transport'))return false;if(!tariffFilters.inactive&&!t.active)return false;
   const has=(words,terms)=>words.every(w=>terms.includes(w));const from=searchWords(tariffFilters.from),to=searchWords(tariffFilters.to),q=searchWords(tariffFilters.q);
