@@ -722,6 +722,20 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual(fixed["number"],"TA-1-2030")
             self.assertEqual(billing._next_seq(db,issuer,"2030"),3)
 
+    def test_invoice_line_edits_only_on_the_invoice(self):
+        import billing
+        row = {"number": "16011", "day": "2030-03-01", "from": "A (X)", "to": "B (Y)", "material": "Steel", "reference": "",
+               "unload_reference": "", "plate": "1111AAA", "vehicles": "1111AAA / R2222BBB"}
+        out = billing._edited(dict(row), {"day": "2030-03-02", "to": "  Celsa   (Castellbisbal) ", "tractor": "9999ZZZ",
+                                          "trailer": "R2222BBB", "number": "16011"})
+        self.assertEqual((out["day"], out["to"], out["vehicles"], out["plate"]),
+                         ("2030-03-02", "Celsa (Castellbisbal)", "9999ZZZ / R2222BBB", "9999ZZZ"))
+        # Unchanged tractor and trailer: the printed vehicles stay as they were.
+        same = billing._edited(dict(row, vehicles="", plate="1111AAA"), {"tractor": "1111AAA", "trailer": ""})
+        self.assertEqual((same["vehicles"], same["plate"]), ("", "1111AAA"))
+        with self.assertRaisesRegex(ValueError, "YYYY-MM-DD"):
+            billing._edited(dict(row), {"day": "02/03/2030"})
+
     def test_notebook_planning_overlap_and_move(self):
         with connect(self.database) as db:
             first = app.create_order(db,self.manual_payload())  # loads Mon 08:00, unloads Tue 15:00

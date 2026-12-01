@@ -523,9 +523,12 @@ def create_invoice(db, data, user=""):
     if not issuer["own"]:
         issuer_data["on_behalf_by"] = {"name": own["name"], "nif": own["nif"]}
     client_data = {k: client.get(k) or "" for k in ("company", "nif", "address", "postal_code", "city", "country")}
-    printed = [{k: line[k] for k in ("number", "day", "from", "to", "reference", "unload_reference", "km", "material",
-                                     "weight_kg", "basis", "rate", "amount", "amount_manual", "plate", "vehicles")}
-               for line in sorted(lines, key=lambda l: (l["day"], l["number"]))]
+    edits = data.get("edits") if isinstance(data.get("edits"), dict) else {}
+    printed = [_edited({k: line[k] for k in ("number", "day", "from", "to", "reference", "unload_reference", "km", "material",
+                                             "weight_kg", "basis", "rate", "amount", "amount_manual", "plate", "vehicles")},
+                       edits.get(str(line["order_id"])))
+               for line in lines]
+    printed.sort(key=lambda l: (l["day"], l["number"]))
     cursor = db.execute(
         "INSERT INTO invoices (issuer_id, series, year, seq, number, issue_date, month, client_id, client, truck_id, plate, "
         "base, iva_pct, iva, irpf_pct, irpf, total, notes, lines, issuer_data, client_data, status, created_at, created_by, due_date, "
@@ -541,6 +544,30 @@ def create_invoice(db, data, user=""):
     db.execute(f"UPDATE orders SET invoice_id=? WHERE id IN ({','.join('?' * len(ids))})", (invoice_id, *ids))
     return {"id": invoice_id, "number": number_text,
             "message": f"Invoice {number_text} made: {len(lines)} trip{'s' if len(lines) > 1 else ''}, total {total:.2f} €."}
+
+
+def _edited(row, edit):
+    """A trip line as the office changed it for this invoice only (the order keeps its data): the texts, the date and
+    the tractor / trailer printed."""
+    if not isinstance(edit, dict):
+        return row
+    for key, limit in (("number", 40), ("from", 200), ("to", 200), ("material", 200), ("reference", 80),
+                       ("unload_reference", 80)):
+        if key in edit:
+            row[key] = " ".join(str(edit[key] or "").split())[:limit]
+    if edit.get("day"):
+        try:
+            row["day"] = date.fromisoformat(str(edit["day"])[:10]).isoformat()
+        except ValueError:
+            raise ValueError(f"{row['number']}: the date must be YYYY-MM-DD.") from None
+    if "tractor" in edit or "trailer" in edit:
+        tractor, _, trailer = (row["vehicles"] or row["plate"] or "").partition(" / ")
+        new_tractor = " ".join(str(edit.get("tractor", tractor) or "").split())[:80]
+        new_trailer = " ".join(str(edit.get("trailer", trailer) or "").split())[:80]
+        if (new_tractor, new_trailer) != (tractor, trailer):
+            row["vehicles"] = " / ".join(p for p in (new_tractor, new_trailer) if p)
+            row["plate"] = new_tractor
+    return row
 
 
 def cancel_invoice(db, data, user=""):
