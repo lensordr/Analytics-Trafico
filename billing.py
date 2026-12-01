@@ -275,6 +275,7 @@ def _merge_load_orders(db, lines):
         line = dict(first)
         line.update(number=f"OC {oc}", oc=oc, order_ids=[l["order_id"] for l in parts], routes=[l["number"] for l in parts],
                     to=last["to"], unload_reference=last["unload_reference"] or first["unload_reference"],
+                    unloading_id=last["unloading_id"],
                     # Typed km first, else the OC's distance (the same on all its routes), else the routes' km.
                     km=next((l["km"] for l in parts if l["km_typed"]),
                             round(first["oc_km"]) if first["oc_km"] is not None else round(sum(l["km"] or 0 for l in parts))),
@@ -305,6 +306,7 @@ def _lines(db, where, args=(), merge=True):
         "c.vat_type AS client_vat_type, c.nif AS client_nif, c.country AS client_country, c.bank_iban AS client_bank_iban, "
         "c.invoice_by_loading AS client_by_loading FROM orders o JOIN locations f ON f.id=o.loading_id JOIN locations d ON d.id=o.unloading_id "
         f"LEFT JOIN locations c ON c.id=o.client_id WHERE {where} ORDER BY o.pickup_at, o.id", args).fetchall()
+    no_index = {(row[0], row[1], row[2]) for row in db.execute("SELECT client_id, from_id, to_id FROM route_index WHERE indexed=0")}
     materials = {}
     for stop in db.execute("SELECT order_id, material FROM order_stops WHERE kind='Loading' AND material!='' ORDER BY order_id, seq"):
         materials.setdefault(stop["order_id"], stop["material"].split(" · ")[-1])
@@ -347,7 +349,8 @@ def _lines(db, where, args=(), merge=True):
                 "weight_kg": o["bill_weight_kg"], "basis": o["rate_basis"] or "",
                 "rate": o["bill_rate"] if o["bill_rate"] is not None else o["rate"], "price_eur": o["price_eur"],
                 "amount_manual": o["bill_amount"], "invoice_id": o["invoice_id"], "parts": parts,
-                "status": o["status"], "oc": load_order_of(o)}
+                "status": o["status"], "oc": load_order_of(o), "unloading_id": o["unloading_id"],
+                "indexed": (o["client_id"], o["loading_id"], o["unloading_id"]) not in no_index}
         tractors, trailers = [line["plate"]], [registration(o["trailer"])]
         for change in changes.get(o["id"], []):
             if change["kind"] == "Tractor change" and change["truck_id"]:
@@ -504,7 +507,13 @@ def create_invoice(db, data, user=""):
     seq = _next_seq(db, issuer, year)
     number_text = invoice_number(issuer["series"], seq, year)
     trips = _money(sum(line["amount"] for line in lines))
-    index_amount = _money(trips * index_pct / 100)
+    # Indexación only on the trips ticked for it (by default the routes of the client that had it last time).
+    if isinstance(data.get("index_ids"), list):
+        chosen = {int(value) for value in data["index_ids"]}
+        for line in lines:
+            line["indexed"] = line["order_id"] in chosen
+    indexed_trips = _money(sum(line["amount"] for line in lines if line["indexed"]))
+    index_amount = _money(indexed_trips * index_pct / 100)
     base = _money(trips + index_amount)
     iva, irpf = _money(base * iva_pct / 100), _money(base * irpf_pct / 100)
     total = _money(base + iva - irpf)
@@ -525,7 +534,8 @@ def create_invoice(db, data, user=""):
     client_data = {k: client.get(k) or "" for k in ("company", "nif", "address", "postal_code", "city", "country")}
     edits = data.get("edits") if isinstance(data.get("edits"), dict) else {}
     printed = [_edited({k: line[k] for k in ("number", "day", "from", "to", "reference", "unload_reference", "km", "material",
-                                             "weight_kg", "basis", "rate", "amount", "amount_manual", "plate", "vehicles")},
+                                             "weight_kg", "basis", "rate", "amount", "amount_manual", "plate", "vehicles",
+                                             "indexed")},
                        edits.get(str(line["order_id"])))
                for line in lines]
     printed.sort(key=lambda l: (l["day"], l["number"]))
@@ -542,6 +552,16 @@ def create_invoice(db, data, user=""):
     db.execute("UPDATE locations SET vat_pct=?, index_pct=?, vat_type=COALESCE(?, vat_type), bank_iban=COALESCE(?, bank_iban) WHERE id=?",
                (iva_pct, index_pct, vat_type, account["iban"] if account else None, client_id))
     db.execute(f"UPDATE orders SET invoice_id=? WHERE id IN ({','.join('?' * len(ids))})", (invoice_id, *ids))
+    if index_pct:
+        # The client's next invoice offers indexación again on the same routes.
+        routes = {}
+        for line in lines:
+            key = (client_id, line["loading_id"], line["unloading_id"])
+            routes[key] = routes.get(key, False) or line["indexed"]
+        for (client, start, end), indexed in routes.items():
+            db.execute("INSERT INTO route_index (client_id, from_id, to_id, indexed) VALUES (?,?,?,?) "
+                       "ON CONFLICT (client_id, from_id, to_id) DO UPDATE SET indexed=excluded.indexed",
+                       (client, start, end, int(indexed)))
     return {"id": invoice_id, "number": number_text,
             "message": f"Invoice {number_text} made: {len(lines)} trip{'s' if len(lines) > 1 else ''}, total {total:.2f} €."}
 
@@ -747,7 +767,7 @@ def invoice_pdf(db, invoice_id):
         y -= height
         rule(L, y + 9, R, b"0.9", 0.4)
     if inv.get("index_amount"):
-        trips = inv["base"] - inv["index_amount"]
+        trips = sum(line["amount"] for line in lines if line.get("indexed", True))
         if y - 17 < 120:
             y = new_page()
         text(b"F1", 8, 61, y, f"Indexación {_num(inv['index_pct'])} % sobre {_money_text(trips)}")

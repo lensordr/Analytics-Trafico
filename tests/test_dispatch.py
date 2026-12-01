@@ -593,6 +593,19 @@ class DispatchTests(unittest.TestCase):
             self.assertEqual((invoice["index_amount"],invoice["base"],invoice["iva"],invoice["total"]),(70.0,2070.0,434.7,2504.7))
             self.assertIn(b"Indexaci",billing.invoice_pdf(db,made["id"])[1])
             self.assertEqual(billing.billing_state(db)["pending"][0]["client_index_pct"],3.5)  # offered again next time
+            # Indexación only on the trips ticked for it; the route is remembered without it.
+            madrid = [l["order_id"] for l in groups[1]["lines"]]
+            billing.cancel_invoice(db,{"id":made["id"]})
+            made = billing.create_invoice(db,{"order_ids":madrid,"index_pct":3.5,"iva_pct":21,"index_ids":[madrid[0]]})
+            invoice = db.execute("SELECT * FROM invoices WHERE id=?",(made["id"],)).fetchone()
+            self.assertEqual((invoice["index_amount"],invoice["base"]),(35.0,2035.0))
+            self.assertIn(b"1.000,00",billing.invoice_pdf(db,made["id"])[1])  # "sobre 1.000,00"
+            billing.cancel_invoice(db,{"id":made["id"]})
+            made = billing.create_invoice(db,{"order_ids":madrid,"index_pct":3.5,"iva_pct":21,"index_ids":[]})
+            self.assertEqual(db.execute("SELECT index_amount FROM invoices WHERE id=?",(made["id"],)).fetchone()[0],0.0)
+            billing.cancel_invoice(db,{"id":made["id"]})
+            lines = {l["loading_id"]:l["indexed"] for g in billing.billing_state(db)["pending"] for l in g["lines"]}
+            self.assertEqual(lines,{self.a:False,site:True})  # Madrid → … without, Granollers → … still with
 
     def test_driver_pay_estimates_24_t_until_the_weight_is_entered(self):
         import billing, pay

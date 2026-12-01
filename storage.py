@@ -534,6 +534,10 @@ def initialize(target):
                 postal_code=CASE WHEN postal_code='' THEN '08297' ELSE postal_code END,
                 city=CASE WHEN city='' THEN 'CASTELLGALÍ (BARCELONA)' ELSE city END WHERE own=1""")
         # Daily planning: the order of the cards of a tractor on a day, as the dispatcher dragged them (times unchanged).
+        # Routes of a client (loading → unloading) invoiced without indexación; every other route gets it.
+        db.execute("""CREATE TABLE IF NOT EXISTS route_index (
+            client_id INTEGER NOT NULL, from_id INTEGER NOT NULL, to_id INTEGER NOT NULL, indexed INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY (client_id, from_id, to_id))""")
         db.execute("""CREATE TABLE IF NOT EXISTS card_order (
             day TEXT NOT NULL, truck_id INTEGER NOT NULL, order_id INTEGER NOT NULL, first_seq INTEGER NOT NULL,
             pos INTEGER NOT NULL, PRIMARY KEY (day, truck_id, order_id, first_seq))""")
