@@ -5,8 +5,17 @@ function orderStops(o){if(o.stops?.length)return o.stops;const done=o.status==='
 const deliveryDay=o=>dayOf(o.delivered_at||o.unloading_at);
 // Tractor parts of an order, as on the server: a tractor change ends one tractor's part (when it leaves the trailer)
 // and starts the next one's. [{truck_id,driver_id,first,last,start,end}]; one part when there is no change.
+// When each tractor starts its trips (its own orders and the trailers it takes at a tractor change), cached per state.
+let truckStartsCache={orders:null,map:null};
+function truckStarts(){if(truckStartsCache.orders===state.orders)return truckStartsCache.map;const map=new Map(),add=(t,at,id)=>{if(t&&at)(map.get(t)||map.set(t,[]).get(t)).push({at:Date.parse(at),id});};
+  for(const o of state.orders){if(o.status==='Cancelled')continue;add(o.truck_id,o.pickup_at,o.id);for(const s of o.stops||[])if(s.kind==='Tractor change')add(s.truck_id,s.picked_up_at||s.pickup_at||s.done_at||s.planned_at,o.id);}
+  for(const list of map.values())list.sort((a,b)=>a.at-b.at);truckStartsCache={orders:state.orders,map};return map;}
+// A tractor that left the trailer for another one has done so, at the latest, when it starts its next trip (the parking
+// is often confirmed later, when the next tractor takes the trailer).
+function leftBy(o,truckId,start,end){const from=Date.parse(start),next=(truckStarts().get(truckId)||[]).find(x=>x.id!==o.id&&x.at>from);
+  return next&&end&&next.at<Date.parse(end)?dispatchStamp(next.at):end;}
 function orderParts(o){const stops=orderStops(o),parts=[];let cur={truck_id:o.truck_id,driver_id:o.driver_id,first:1,start:o.pickup_at};
-  for(const s of stops)if(s.kind==='Tractor change'){parts.push({...cur,last:s.seq,end:s.done_at||s.planned_end_at});cur={truck_id:s.truck_id||null,driver_id:s.driver_id||null,first:s.seq,start:s.picked_up_at||s.pickup_at||s.done_at||s.planned_at};}
+  for(const s of stops)if(s.kind==='Tractor change'){parts.push({...cur,last:s.seq,end:leftBy(o,cur.truck_id,cur.start,s.done_at||s.planned_end_at)});cur={truck_id:s.truck_id||null,driver_id:s.driver_id||null,first:s.seq,start:s.picked_up_at||s.pickup_at||s.done_at||s.planned_at};}
   parts.push({...cur,last:stops[stops.length-1]?.seq||1,end:o.available_at});return parts;}
 const hasRelay=o=>orderStops(o).some(s=>s.kind==='Tractor change');
 const partStops=(o,p)=>orderStops(o).filter(s=>s.seq>=p.first&&s.seq<=p.last);
