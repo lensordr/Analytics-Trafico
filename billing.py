@@ -192,7 +192,7 @@ def _lines(db, where, args=()):
         "c.company AS client_name, c.vat_pct AS client_vat_pct, c.index_pct AS client_index_pct, "
         "c.vat_type AS client_vat_type, c.nif AS client_nif, c.country AS client_country, c.bank_iban AS client_bank_iban, "
         "c.invoice_by_loading AS client_by_loading FROM orders o JOIN locations f ON f.id=o.loading_id JOIN locations d ON d.id=o.unloading_id "
-        f"LEFT JOIN locations c ON c.id=o.client_id WHERE {where} ORDER BY o.delivered_at, o.id", args).fetchall()
+        f"LEFT JOIN locations c ON c.id=o.client_id WHERE {where} ORDER BY o.pickup_at, o.id", args).fetchall()
     materials = {}
     for stop in db.execute("SELECT order_id, material FROM order_stops WHERE kind='Loading' AND material!='' ORDER BY order_id, seq"):
         materials.setdefault(stop["order_id"], stop["material"].split(" · ")[-1])
@@ -206,6 +206,10 @@ def _lines(db, where, args=()):
                         "WHERE kind IN ('Tractor change', 'Trailer swap') ORDER BY order_id, seq"):
         changes.setdefault(r["order_id"], []).append(dict(r))
     names = {r["id"]: r["name"] for r in db.execute("SELECT id, name FROM drivers")}
+    # The date on the invoice is the loading day: the confirmed first loading, else the planned one.
+    loaded = {}
+    for r in db.execute("SELECT order_id, done_at FROM order_stops WHERE kind='Loading' AND done_at IS NOT NULL ORDER BY order_id, seq"):
+        loaded.setdefault(r["order_id"], r["done_at"])
     result = []
     for row in rows:
         o = {key.lower(): row[key] for key in row.keys()}
@@ -214,7 +218,7 @@ def _lines(db, where, args=()):
             for part in tractor_km(o, order_stop_rows(db, o["id"]), json.loads(o["route_details"] or "{}")):
                 parts.append({"plate": plates.get(part["truck_id"], "—"), "driver": names.get(part["driver_id"], ""),
                               "km": part["km"]})
-        day = parse_time(o["delivered_at"] or o["unloading_at"]).astimezone(ZONE).date()
+        day = parse_time(loaded.get(o["id"]) or o["pickup_at"]).astimezone(ZONE).date()
         line = {"order_id": o["id"], "number": o["number"], "day": day.isoformat(), "month": day.isoformat()[:7],
                 "period": _period(day.isoformat()),
                 "client_id": o["client_id"], "client": o["client_name"] or "", "client_vat_pct": o["client_vat_pct"],
@@ -240,7 +244,9 @@ def _lines(db, where, args=()):
         trailers = list(dict.fromkeys(p for p in trailers if p))
         line["vehicles"] = " / ".join(p for p in (" → ".join(tractors), " → ".join(trailers)) if p)
         line["amount"] = line_amount(line)
-        line["missing"] = [label for label, bad in (("weight", not line["weight_kg"]), ("price", line["amount"] is None),
+        # The weight is needed only for a price per tonne (a price per trip or a typed total does not depend on it).
+        per_tonne = line["amount_manual"] is None and line["basis"] in ("loading_t", "unloading_t")
+        line["missing"] = [label for label, bad in (("weight", per_tonne and not line["weight_kg"]), ("price", line["amount"] is None),
                                                     ("client", not line["client_id"])) if bad]
         result.append(line)
     return result
