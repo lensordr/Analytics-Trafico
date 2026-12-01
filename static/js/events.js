@@ -45,6 +45,7 @@ document.addEventListener('click',async event=>{const nav=event.target.closest('
   if(action==='order-detail'){orderDetail(id);return;}
   if(action==='plan-select'){plannerSel=Number(id);for(const el of document.querySelectorAll('.pt-trip'))el.classList.toggle('sel',el.dataset.id===id);const side=$('.pt-side');if(side)side.innerHTML=plannerSide();return;}
   if(action==='plan-chip'){plannerChip=id;render();return;}
+  if(action==='plan-tab'){plannerTab=id;render();return;}
   if(action==='plan-alerts'||action==='plan-todo'){const box=$(action==='plan-todo'?'#pt-todo':'#pt-alerts');if(box)box.hidden=!box.hidden;return;}
   if(action==='plan-cancel'){const o=state.orders.find(x=>x.id===Number(id));if(!o||!window.confirm(`Cancel ${o.number} (${o.plate})? It will stay in history.`))return;await api('/api/order-status',{id:Number(id),status:'Cancelled'});if(plannerSel===Number(id))plannerSel=null;await refresh();toast(`${o.number} cancelled.`);return;}
   if(action==='plan-slot'){planSlot(button,event.clientX);return;}

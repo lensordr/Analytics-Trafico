@@ -4,7 +4,7 @@
 // (loading → unloading, no hours: the hours are in the details). A trip shows on its loading day and on its unloading day.
 // Click a card for its actions on the right, drag it left/right to change the order, click an empty place on a row to plan
 // a new load. The full lists stay below, folded.
-const PT_FROM=5*60,PT_TO=21*60,PT_LANE=34,PT_SNAP=15;let plannerChip='all',plannerSel=null,ptDrag=null,ptJustDragged=false;
+const PT_FROM=5*60,PT_TO=21*60,PT_LANE=34,PT_SNAP=15;let plannerChip='all',plannerTab='timeline',plannerSel=null,ptDrag=null,ptJustDragged=false;
 const madridClock=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Madrid',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 function madridAt(value){const p=Object.fromEntries(madridClock.formatToParts(new Date(value)).map(x=>[x.type,x.value]));return {day:`${p.year}-${p.month}-${p.day}`,min:Number(p.hour)*60+Number(p.minute)};}
 // Minutes on the selected day, clipped to the visible window.
@@ -15,9 +15,9 @@ const PT_ORDER={late:0,go:1,plan:2,done:3};
 function plannerRows(){const rows=new Map();
   // Every active tractor has its row, also with nothing planned yet (like a page of the notebook).
   for(const t of state.trucks)if(t.active&&!t.archived_at)rows.set(t.id,{truck:t,trips:[]});
-  for(const o of filteredOrders())for(const p of orderParts(o)){if(!p.truck_id)continue;const start=madridAt(p.start).day,end=madridAt(p.end).day;if(start!==selectedDay&&end!==selectedDay)continue;
+  for(const o of filteredOrders())for(const p of orderParts(o)){if(!p.truck_id)continue;const start=madridAt(p.start).day,ended=p.end?madridAt(p.end).day:start,end=ended<start?start:ended;if(start>selectedDay||end<selectedDay)continue;
     const row=rows.get(p.truck_id)||{truck:state.trucks.find(t=>t.id===p.truck_id),trips:[]};const stops=partStops(o,p);
-    row.trips.push({o,p,state:ptState(o,p),from:getLocation(stops[0]?.location_id),to:getLocation(stops[stops.length-1]?.location_id),at:madridAt(p.start).min,startsBefore:start<selectedDay,endsAfter:end>selectedDay});rows.set(p.truck_id,row);}
+    row.trips.push({o,p,state:ptState(o,p),from:getLocation(stops[0]?.location_id),to:getLocation(stops[stops.length-1]?.location_id),at:madridAt(p.start).min,startsBefore:start<selectedDay,endsAfter:end>selectedDay,middle:start<selectedDay&&end>selectedDay});rows.set(p.truck_id,row);}
   const placed=new Map((state.card_order||[]).filter(c=>c.day===selectedDay).map(c=>[`${c.truck_id}|${c.order_id}|${c.first_seq}`,c.pos]));
   const pos=(r,t)=>placed.get(`${r.truck.id}|${t.o.id}|${t.p.first}`);
   return [...rows.values()].filter(r=>r.truck&&r.truck.plate.toLowerCase().includes(filters.plate.toLowerCase())).map(r=>{r.trips.sort((x,y)=>Date.parse(x.p.start)-Date.parse(y.p.start));
@@ -34,11 +34,12 @@ function plannerView(){const rows=plannerRows(),isFree=r=>r.free||r.idle,count=k
   const alerts=deliveryAlerts(),overdue=alerts.filter(x=>x.alert.kind==='overdue').length,today=selectedDay===dayOf(state.now);
   const chip=(k,label,n)=>`<button class="pt-chip ${k} ${plannerChip===k?'on':''}" data-action="plan-chip" data-id="${k}">${label} <b>${n}</b></button>`;
   const orders=filteredOrders(),loading=dayStops(orders,'Loading'),unloading=dayStops(orders,'Unloading'),swaps=dayStops(orders,'Trailer swap');
-  const tripButton=t=>`<button class="pt-trip ${t.state} ${t.o.id===plannerSel?'sel':''} ${t.startsBefore?'cut-l':''} ${t.endsAfter?'cut-r':''}" data-action="plan-select" data-id="${t.o.id}" data-at="${t.at}" ${t.startsBefore?'data-earlier="1"':''} ${ptMovable(t.o)?'data-drag="1"':''} data-first="${t.p.first}" title="${esc(`${t.o.number} · ${t.from?.city||'?'} → ${t.to?.city||'?'}${t.startsBefore?' · loaded on an earlier day':''}${t.endsAfter?' · unloads on a later day':''} · double-click for details`)}">${t.startsBefore?`↓ Desc · ${esc(t.to?.city||'?')}`:`${esc(t.from?.city||'?')} → ${esc(t.to?.city||'?')}${t.endsAfter?' ›':''}`}${['Planned','In transit'].includes(t.o.status)?`<span class="pt-x" data-action="plan-cancel" data-id="${t.o.id}" role="button" title="Cancel ${esc(t.o.number)}">×</span>`:''}</button>`;
+  const tripButton=t=>`<button class="pt-trip ${t.state} ${t.o.id===plannerSel?'sel':''} ${t.startsBefore?'cut-l':''} ${t.endsAfter?'cut-r':''}" data-action="plan-select" data-id="${t.o.id}" data-at="${t.at}" ${t.startsBefore?'data-earlier="1"':''} ${ptMovable(t.o)?'data-drag="1"':''} data-first="${t.p.first}" title="${esc(`${t.o.number} · ${t.from?.city||'?'} → ${t.to?.city||'?'}${t.startsBefore?' · loaded on an earlier day':''}${t.endsAfter?' · unloads on a later day':''} · double-click for details`)}">${t.middle?`⇢ In transit · ${esc(t.to?.city||'?')} ›`:t.startsBefore?`↓ Desc · ${esc(t.to?.city||'?')}`:`${esc(t.from?.city||'?')} → ${esc(t.to?.city||'?')}${t.endsAfter?' ›':''}`}${['Planned','In transit'].includes(t.o.status)?`<span class="pt-x" data-action="plan-cancel" data-id="${t.o.id}" role="button" title="Cancel ${esc(t.o.number)}">×</span>`:''}</button>`;
   const row=r=>`<div class="pt-row ${r.state}" data-truck-row="${r.truck.id}"><div class="pt-who" data-row-grip title="Drag up or down to change the order"><strong>${esc(r.truck.plate)}</strong><small>${esc(state.drivers.find(d=>d.id===r.truck.driver_id)?.name||(r.trips[0]?partVehicle(r.trips[0].o,r.trips[0].p).driver_name:''))}</small></div><div class="pt-track" data-action="plan-slot" data-truck="${r.truck.id}" title="Click to plan a load for ${esc(r.truck.plate)}">${r.trips.map(tripButton).join('')}${r.free?`<button class="pt-free" data-action="reload-order" data-id="${r.free.o.id}" title="Plan the next load for ${esc(r.truck.plate)}">＋ next · ${esc(r.free.to?.city||'')}</button>`:''}</div></div>`;
   return `<div class="pt-bar"><button class="btn small" data-action="prev-day" aria-label="Previous day">‹</button><input type="date" id="planning-date" value="${selectedDay}" aria-label="Planning day"><button class="btn small" data-action="next-day" aria-label="Next day">›</button><button class="btn small ${today?'':'primary'}" data-action="today">Today</button>
   <h1 class="pt-title">${formatDay(selectedDay,true)}${today?' <small>today</small>':''}</h1><span class="pt-spacer"></span>${alerts.length?`<button class="pt-alert ${overdue?'overdue':''}" data-action="plan-alerts">${overdue?'⚠':'⏱'} ${alerts.length} to follow up</button>`:''}${todoButton()}<button class="btn primary" data-action="new-order">＋ New order</button></div>
   <div id="pt-todo" hidden>${todoPanel()}${itvPanel()}</div><div id="pt-alerts" hidden>${alertsPanel()}</div>
+  ${plannerTabs()}${plannerTab==='parked'?parkedTrailersView():`
   <div class="pt-chips">${chip('all','All',rows.length)}${chip('late','Late',count('late'))}${chip('go','On the road',count('go'))}${chip('plan','Planned',count('plan'))}${chip('done','Done',count('done'))}${chip('free','Free',count('free'))}
   <span class="pt-spacer"></span><input id="filter-plate" class="pt-search" data-filter="plate" data-suggest="plates" autocomplete="off" placeholder="Find a tractor…" value="${esc(filters.plate)}" aria-label="Find a tractor"></div>
   <div class="pt-layout"><section class="panel pt-board"><div class="pt-scroll"><div class="pt-grid">
@@ -48,7 +49,43 @@ function plannerView(){const rows=plannerRows(),isFree=r=>r.free||r.idle,count=k
   <aside class="panel pt-side">${plannerSide()}</aside></div>
   <details class="panel pt-lists"><summary>Loading and unloading lists · ${loading.length} loadings · ${unloading.length} unloadings${swaps.length?` · ${swaps.length} swaps`:''} · more filters</summary>
   <div class="filters">${[['loading','Loading place'],['unloading','Unloading place']].map(([k,l])=>`<div class="filter wide"><label for="filter-${k}">${l}</label><input id="filter-${k}" data-filter="${k}" data-suggest="places" autocomplete="off" placeholder="City, company or postcode" value="${esc(filters[k])}"></div>`).join('')}<div class="filter"><label for="filter-operation">Operation</label><select id="filter-operation" data-filter="operation"><option value="">All operations</option>${['International','National','Local'].map(v=>`<option ${filters.operation===v?'selected':''}>${v}</option>`).join('')}</select></div><div class="filter"><label for="filter-status">Order status</label><select id="filter-status" data-filter="status"><option value="">All active</option>${['Planned','In transit','Completed','Cancelled'].map(v=>`<option ${filters.status===v?'selected':''}>${v}</option>`).join('')}</select></div><button class="btn small" data-action="clear-filters">Reset</button></div>
-  ${dailyStopSection(loading,'Loading')}${dailyStopSection(swaps,'Trailer swap')}${dailyStopSection(unloading,'Unloading')}</details>`;}
+  ${dailyStopSection(loading,'Loading')}${dailyStopSection(swaps,'Trailer swap')}${dailyStopSection(unloading,'Unloading')}</details>`}`;}
+function plannerTabs(){const n=parkedTrailers().filter(x=>x.when==='now').length;
+  return `<div class="pt-tabs" role="tablist">${[['timeline','Timeline'],['parked',`🅿 Parked trailers${n?` <b>${n}</b>`:''}`]].map(([k,l])=>`<button role="tab" aria-selected="${plannerTab===k}" class="${plannerTab===k?'on':''}" data-action="plan-tab" data-id="${k}">${l}</button>`).join('')}</div>`;}
+// The trailer of an order at a stop: the order's trailer, or the one picked up at an earlier swap.
+function trailerAtStop(o,seq){let id=o.trailer_id,plate=o.trailer;for(const s of orderStops(o))if(s.seq<seq&&s.kind==='Trailer swap'&&(s.pick_trailer_id||s.pick_trailer)){id=s.pick_trailer_id||null;plate=s.pick_trailer||'';}
+  return {id,plate:(state.trailers||[]).find(t=>t.id===id)?.plate||plate||'?'};}
+// Trailers left loaded for another tractor: parked now, to be parked, and picked up in the last 30 days.
+function parkedTrailers(){const list=[],since=Date.now()-30*864e5;
+  for(const o of state.orders){if(o.status==='Cancelled')continue;const stops=orderStops(o);
+    for(const s of stops){if(s.kind!=='Tractor change')continue;
+      const when=s.status!=='Done'?'soon':s.picked_up_at?'past':'now';if(when==='past'&&Date.parse(s.picked_up_at)<since)continue;
+      const loads=stops.filter(x=>x.seq<s.seq&&x.kind==='Loading'),next=nextPart(o,s);
+      list.push({when,o,s,trailer:trailerAtStop(o,s.seq),place:getLocation(s.location_id),at:s.done_at||s.planned_at,loads,
+        loadedBy:loads[0]?partVehicle(o,stopPart(o,loads[0])):null,leftBy:partVehicle(o,stopPart(o,s)),
+        taker:next?.truck_id?partVehicle(o,next):null,takeAt:s.picked_up_at||s.pickup_at,
+        to:stops.filter(x=>x.seq>s.seq&&x.kind==='Unloading')});}}
+  // Trailers parked some other way (dropped at a swap, or set by hand): what they carry, when known.
+  const listed=new Set(list.filter(x=>x.when==='now').map(x=>x.trailer.id));
+  for(const t of state.trailers||[]){if(!t.active||t.archived_at||!t.parked_location_id||listed.has(t.id))continue;const c=parkedTrailerCargo(t.id);
+    list.push({when:'now',o:c?.order||null,s:null,trailer:{id:t.id,plate:t.plate},place:getLocation(t.parked_location_id),at:t.parked_at||c?.at,loads:c?.loads||[],
+      loadedBy:c?.order?partVehicle(c.order,orderParts(c.order)[0]):null,leftBy:c?.order?partVehicle(c.order,orderParts(c.order)[0]):null,taker:null,takeAt:null,to:c?.unloading?[c.unloading]:[]});}
+  return list.sort((a,b)=>(Date.parse(a.at)||0)-(Date.parse(b.at)||0));}
+function parkedTrailersView(){const all=parkedTrailers(),when=s=>s?formatDate(s):'';
+  const stopsText=(stops,empty)=>stops.length?stops.map(x=>`<div>${esc(getLocation(x.location_id)?.city||'?')}<small>${x.status==='Done'?'✓ '+when(x.done_at):when(x.planned_at)}</small></div>`).join(''):`<small>${empty}</small>`;
+  const who=v=>v?`<strong>${esc(v.plate)}</strong><small>${esc(v.driver_name)}</small>`:'<small>—</small>';
+  const row=x=>`<tr ${x.o?`data-action="order-detail" data-id="${x.o.id}" class="clickable" title="Open ${esc(x.o.number)}"`:''}>
+    <td><strong>${esc(x.trailer.plate)}</strong>${x.o?`<small>${esc(x.o.number)} · ${esc(x.o.client_id?companyName(x.o.client_id):'')}</small>`:'<small>No trip · empty or not known</small>'}</td>
+    <td>${esc(x.place?.city||'?')}<small>${esc(x.place?.name||'')}</small><small>${x.when==='soon'?'planned ':x.when==='past'?'left ':'since '}${when(x.at)}</small></td>
+    <td>${stopsText(x.loads,'—')}${x.loadedBy?`<small>by ${esc(x.loadedBy.plate)} · ${esc(x.loadedBy.driver_name)}</small>`:''}</td>
+    <td>${who(x.leftBy)}</td>
+    <td>${stopsText(x.to,'—')}</td>
+    <td>${x.taker?`${who(x.taker)}<small>${x.when==='past'?'took it ':'takes it '}${when(x.takeAt)}</small>`:x.o&&x.s?'<span class="need-tractor">No tractor yet</span>':'<small>—</small>'}</td></tr>`;
+  const section=(k,title,help)=>{const items=all.filter(x=>x.when===k);if(k==='past')items.reverse();
+    return `<section class="panel parked-section"><h2>${title} <small>${items.length}</small></h2><p class="subtitle">${help}</p>${items.length?`<div class="table-scroll"><table class="clients-table parked-table"><thead><tr><th>Trailer · trip</th><th>Parked at</th><th>Loaded</th><th>Left by</th><th>Goes to</th><th>Picked up by</th></tr></thead><tbody>${items.map(row).join('')}</tbody></table></div>`:'<p class="subtitle">None.</p>'}</section>`;};
+  return section('now','🅿 Parked now','Click a row to open the trip: choose the tractor that takes the trailer on, or confirm the pickup.')
+    +section('soon','To be parked','Trips planned to leave their trailer for another tractor.')
+    +section('past','Picked up · last 30 days','Who left each trailer, and who took it on.');}
 // The selected trip: its stops and what can be done now.
 function plannerSide(){const o=state.orders.find(x=>x.id===plannerSel);if(!o)return `<p class="subtitle">Click a trip on the timeline to see its stops and confirm them.</p>`;
   const next=nextStop(o),parts=orderParts(o),part=parts.find(p=>next&&next.seq>p.first&&next.seq<=p.last)||parts.at(-1),driver=state.drivers.find(d=>d.id===(part.first===1?o.driver_id:part.driver_id)),client=o.client_id?getLocation(o.client_id):null;
