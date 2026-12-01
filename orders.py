@@ -459,6 +459,18 @@ def save_stops(db, order_id, stops, plan, tokens=None):
              (tokens or {}).get(seq) if stop["kind"] == "Tractor change" else None))
 
 
+def repeat_pickup(db, order_id):
+    """The same trip again with the same tractor: it can load again after this order is unloaded and the tractor has
+    driven back empty to the loading point (rounded up to 5 minutes)."""
+    order = item(db, "orders", order_id)
+    leg = missing_leg(item(db, "locations", order["unloading_id"]), item(db, "locations", order["loading_id"]),
+                      item(db, "trucks", order["truck_id"]))
+    at = parse_time(order["available_at"]) + timedelta(hours=leg[1] if leg else 0)
+    at = at.replace(second=0, microsecond=0)
+    at += timedelta(minutes=-at.minute % 5)
+    return stamp(at)
+
+
 def create_order(db, data):
     # All reads and checks first, then every write at the end: on Turso the writes go out as one batch.
     begin_write(db)

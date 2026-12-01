@@ -38,7 +38,7 @@ from tariffs import delete_tariff, save_tariff
 import photos
 from nearby import log_contact, nearby_companies
 from nextloads import next_loads
-from orders import assign_tractor, park_after_stop, relay_picked_up, set_card_order, build_plan, carry_clock, create_order, set_stop_status, update_stop_eta, uses_rules, move_order, order_overlaps
+from orders import repeat_pickup, assign_tractor, park_after_stop, relay_picked_up, set_card_order, build_plan, carry_clock, create_order, set_stop_status, update_stop_eta, uses_rules, move_order, order_overlaps
 from planner import UTC, ZONE, parse_time, stamp
 from storage import TursoReplica, backup_to, connect, rows
 from upcoming import weekly_availability
@@ -662,6 +662,9 @@ class Handler(BaseHTTPRequestHandler):
                     result = {"route":route,"plan":plan}
                 elif path == "/api/orders":
                     result = {"id":create_order(db,data)}
+                    if data.get("repeat_next") and not data.get("id"):
+                        # The same trip again: when the next one can load.
+                        result["next_pickup_at"] = repeat_pickup(db,result["id"])
                     clash = order_overlaps(db,result["id"])
                     if clash:
                         result["warning"] = f"Same tractor, driver or trailer at the same time as {', '.join(clash)}." 

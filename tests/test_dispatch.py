@@ -452,6 +452,18 @@ class DispatchTests(unittest.TestCase):
     def add_location(self, db, city, lat, lon):
         return app.save_master(db,"locations",{"company":"Site "+city,"city":city,"postal_code":"00000","country":"Spain","lat":lat,"lon":lon})
 
+    def test_repeat_pickup_after_unloading_and_empty_drive_back(self):
+        with connect(self.database) as db:
+            order_id = app.create_order(db, self.manual_payload())
+            order = db.execute("SELECT available_at FROM orders WHERE id=?", (order_id,)).fetchone()
+            # Paris → Madrid empty: straight line × 1.25 at the empty speed, rounded up to 5 minutes.
+            nxt = parse_time(app.repeat_pickup(db, order_id))
+            self.assertGreater(nxt, parse_time(order["available_at"]))
+            self.assertEqual(nxt.minute % 5, 0)
+            km, hours, _ = app.missing_leg(app.item(db, "locations", self.b), app.item(db, "locations", self.a),
+                                           app.item(db, "trucks", self.truck))
+            self.assertLess((nxt - parse_time(order["available_at"])).total_seconds() - hours * 3600, 300)
+
     def manual_payload(self, **extra):
         payload = {**self.payload,"timing":"manual","driving_hours":0,"distance_km":0,"clock_confirmed":False,
                    "unloading_arrive_at":"2030-01-08T15:00"}
