@@ -38,7 +38,7 @@ from tariffs import delete_tariff, save_tariff
 import photos
 from nearby import log_contact, nearby_companies
 from nextloads import next_loads
-from orders import repeat_pickup, assign_tractor, park_after_stop, relay_picked_up, set_card_order, build_plan, carry_clock, create_order, set_stop_status, update_stop_eta, uses_rules, move_order, order_overlaps
+from orders import cancel_order, repeat_pickup, assign_tractor, park_after_stop, relay_picked_up, set_card_order, build_plan, carry_clock, create_order, set_stop_status, update_stop_eta, uses_rules, move_order, order_overlaps
 from planner import UTC, ZONE, parse_time, stamp
 from storage import TursoReplica, backup_to, connect, rows
 from upcoming import weekly_availability
@@ -690,21 +690,12 @@ class Handler(BaseHTTPRequestHandler):
                 elif path == "/api/request-place":
                     result = request_place(db,data)
                 elif path == "/api/order-status":
-                    order = item(db,"orders",data.get("id"))
                     status = data.get("status")
                     if status == "Completed":
                         raise ValueError("Confirm the stops instead: confirming the last unloading completes the order.")
                     if status != "Cancelled":
                         raise ValueError("Invalid status.")
-                    if order["status"] == "Completed":
-                        raise ValueError("Completed orders cannot be cancelled.")
-                    if order["status"] == "Cancelled" and status!="Cancelled":
-                        raise ValueError("Cancelled orders cannot be reopened. Create a new order.")
-                    if status == "Cancelled":
-                        later = [o for o in rows(db,"orders") if o["status"]!="Cancelled" and o["id"]!=order["id"] and o["driver_id"]==order["driver_id"] and parse_time(o["pickup_at"])>=parse_time(order["available_at"]) and uses_rules(o["plan"])]
-                        if later:
-                            raise ValueError("Cancel this driver's later orders first; their clocks depend on this order.")
-                    db.execute("UPDATE orders SET status=? WHERE id=?",(status,order["id"]))
+                    order = cancel_order(db,data.get("id"))
                     order_cancelled(db,order["id"])
                     result = {"ok":True}
                 elif path == "/api/stop-status":

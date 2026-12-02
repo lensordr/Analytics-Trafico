@@ -6,7 +6,9 @@ let billingData=null,billingError='',billingTab='pending',billingMonth='',billin
 const billSkip=new Set(),billEditing=new Set();
 const billReady=l=>!l.missing.length;
 const billPicked=g=>g.lines.filter(l=>billReady(l)&&!billSkip.has(l.order_id));
-const billBase=g=>Math.round(billPicked(g).reduce((n,l)=>n+(l.amount||0),0)*100)/100;
+// Half up on the cents, the same as _money in billing.py, so the preview = the invoice.
+const billMoney=v=>Math.round((v+1e-9)*100)/100;
+const billBase=g=>billMoney(billPicked(g).reduce((n,l)=>n+(l.amount||0),0));
 const BILL_BASIS={loading_t:'€/t loaded',unloading_t:'€/t unloaded',trip:'€/trip',hour:'€/hour'};
 const billingPendingCount=()=>state?.orders?.filter(o=>o.status==='Completed'&&!o.invoice_id).length||0;
 function updateBillingCount(){const el=$('#nav-billing');if(!el||!state)return;const n=billingPendingCount();el.hidden=!n;el.textContent=n;el.title=`${n} delivered trips to invoice`;}
@@ -58,7 +60,7 @@ function billRerender(id){const g=billingData.pending.find(x=>x.lines.some(l=>l.
 // A changed field saves the whole trip row; the group's total and button follow.
 async function saveBillLine(row){const data={order_id:Number(row.dataset.line)};for(const input of row.querySelectorAll('[data-bill-field]'))data[input.dataset.billField]=input.value;
   const result=await api('/api/billing-line',data);for(const g of billingData.pending){const index=g.lines.findIndex(l=>l.order_id===data.order_id);if(index<0)continue;
-    g.lines[index]=result.line;g.base=Math.round(g.lines.reduce((n,l)=>n+(l.amount||0),0)*100)/100;g.ready=!!g.client_id&&!g.lines.some(l=>l.missing.length);
+    g.lines[index]=result.line;g.base=billMoney(g.lines.reduce((n,l)=>n+(l.amount||0),0));g.ready=!!g.client_id&&!g.lines.some(l=>l.missing.length);
     const card=row.closest('.bill-group');if(card)card.outerHTML=groupCard(g);}}
 const ibanText=v=>String(v||'').replace(/\s+/g,'').toUpperCase().replace(/(.{4})/g,'$1 ').trim();
 const vatOptions=selected=>Object.entries(billingData.vat_types).map(([k,v])=>`<option value="${k}" ${k===selected?'selected':''}>${esc(v.label)}</option>`).join('');
@@ -76,9 +78,9 @@ function openInvoice(key){const g=billingData.pending.find(x=>x.key===key);if(!g
   <div class="bill-totals" id="inv-totals"></div>
   <div class="form-actions"><button type="button" class="btn" data-action="close">Cancel</button><button type="submit" class="btn primary">Create invoice</button></div></form>`,'BILLING');invoiceTotals();}
 // The trips' total the indexación applies to: the trips ticked for it.
-function invoiceIndexed(form,g){return Math.round(billPicked(g).filter(l=>l.indexed!==false).reduce((n,l)=>n+(l.amount||0),0)*100)/100;}
-function invoiceTotals(){const form=$('#invoice-form');if(!form)return;const vatNote=$('#inv-vat-note');if(vatNote){const v=billingData.vat_types[form.elements.vat_type.value];vatNote.textContent=v.note?'Printed on the invoice: '+v.note:'No mention needed.';}const g=billingData.pending.find(x=>x.key===form.dataset.key),trips=billBase(g),pct=Number(form.elements.index_pct.value||0),indexed=invoiceIndexed(form,g),index=Math.round(indexed*pct)/100,base=Math.round((trips+index)*100)/100,vat=billingData.vat_types[form.elements.vat_type.value],iva=Math.round(base*vat.pct)/100,irpf=Math.round(base*Number(form.elements.irpf_pct.value||0))/100;
-  $('#inv-totals').innerHTML=`${index?`<div><span>Trips</span><strong>${euro(trips)}</strong></div><div><span>Indexación ${pct}% on ${euro(indexed)}</span><strong>${euro(index)}</strong></div>`:''}<div><span>Base</span><strong>${euro(base)}</strong></div><div><span>IVA ${vat.pct}%</span><strong>${euro(iva)}</strong></div>${irpf?`<div><span>IRPF</span><strong>−${euro(irpf)}</strong></div>`:''}<div class="grand"><span>Total</span><strong>${euro(base+iva-irpf)}</strong></div>`;}
+function invoiceIndexed(form,g){return billMoney(billPicked(g).filter(l=>l.indexed!==false).reduce((n,l)=>n+(l.amount||0),0));}
+function invoiceTotals(){const form=$('#invoice-form');if(!form)return;const vatNote=$('#inv-vat-note');if(vatNote){const v=billingData.vat_types[form.elements.vat_type.value];vatNote.textContent=v.note?'Printed on the invoice: '+v.note:'No mention needed.';}const g=billingData.pending.find(x=>x.key===form.dataset.key),trips=billBase(g),pct=Number(form.elements.index_pct.value||0),indexed=invoiceIndexed(form,g),index=billMoney(indexed*pct/100),base=billMoney(trips+index),vat=billingData.vat_types[form.elements.vat_type.value],iva=billMoney(base*vat.pct/100),irpf=billMoney(base*Number(form.elements.irpf_pct.value||0)/100);
+  $('#inv-totals').innerHTML=`${index?`<div><span>Trips</span><strong>${euro(trips)}</strong></div><div><span>Indexación ${pct}% on ${euro(indexed)}</span><strong>${euro(index)}</strong></div>`:''}<div><span>Base</span><strong>${euro(base)}</strong></div><div><span>IVA ${vat.pct}%</span><strong>${euro(iva)}</strong></div>${irpf?`<div><span>IRPF</span><strong>−${euro(irpf)}</strong></div>`:''}<div class="grand"><span>Total</span><strong>${euro(billMoney(base+iva-irpf))}</strong></div>`;}
 function invoicesPanel(){const rows=billingData.invoices;
   return `<section class="panel"><div class="table-wrap"><table class="bill-table"><thead><tr><th>Invoice</th><th>Date</th><th>Client</th><th>Tractors</th><th>Period</th><th class="num">Base</th><th class="num">IVA</th><th class="num">IRPF</th><th class="num">Total</th><th></th></tr></thead><tbody>
   ${rows.map(i=>`<tr class="${i.status==='Cancelled'?'cancelled':''}"><td><strong>${esc(i.number)}</strong>${i.status==='Cancelled'?' <span class="badge">Cancelled</span>':' <span class="badge green">Done</span>'}<small>${esc(issuerOf(i.issuer_id)?.name||'')}</small></td><td>${formatDay(i.issue_date)}</td><td>${esc(i.client)}</td><td>${esc(i.plate)}</td><td>${i.period?esc(i.period_label||i.period):monthLabel(i.month)}</td>

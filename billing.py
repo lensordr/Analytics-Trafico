@@ -199,19 +199,22 @@ def registration(plate):
 
 def line_amount(line):
     """Total of one trip: a total typed by hand, else the rate on the real weight or per trip."""
+    # A price of 0 (or less) is never a price: the line stays "price missing" (amount None).
+    price = line.get("price_eur")
+    price = _money(price) if price is not None and price > 0 else None
     if line["amount_manual"] is not None:
-        return round(line["amount_manual"], 2)
+        return _money(line["amount_manual"]) if _money(line["amount_manual"]) > 0 else None
     rate, basis = line["rate"], line["basis"]
-    if rate is None or not basis:
+    if rate is None or rate <= 0 or not basis:
         # No rate: the total entered on the order, if any.
-        return round(line["price_eur"], 2) if line.get("price_eur") is not None else None
+        return price
     if basis == "trip":
-        return round(rate, 2)
+        return _money(rate)
     if basis in ("loading_t", "unloading_t"):
         if not line["weight_kg"]:
             return None
-        return round(line["weight_kg"] / 1000 * rate, 2)
-    return line["price_eur"]  # per hour: the total entered on the order
+        return _money(line["weight_kg"] / 1000 * rate)
+    return price  # per hour: the total entered on the order
 
 
 def client_km(db, order):
@@ -424,7 +427,7 @@ def billing_state(db, data=None):
     for group in groups.values():
         group["lines"].sort(key=lambda l: (l["day"], l["number"]))
         group["plates"] = sorted({l["plate"] for l in group["lines"] if l["plate"]})
-        group["base"] = round(sum(l["amount"] or 0 for l in group["lines"]), 2)
+        group["base"] = _money(sum(l["amount"] or 0 for l in group["lines"]))
         group["ready"] = bool(group["client_id"]) and not any(l["missing"] for l in group["lines"])
     invoices = [{key.lower(): row[key] for key in row.keys() if key.lower() not in ("lines", "issuer_data", "client_data")}
                 for row in db.execute("SELECT * FROM invoices ORDER BY issue_date DESC, id DESC LIMIT 500")]
@@ -468,6 +471,11 @@ def save_line(db, data):
         values["bill_indexed"] = None if data["indexed"] is None else int(bool(data["indexed"]))
     if not values:
         raise ValueError("Nothing to save.")
+    # 0 is not a price: clear the field (empty) instead of typing 0.
+    if values.get("bill_rate") is not None and _money(values["bill_rate"]) <= 0:
+        raise ValueError("The rate must be more than 0 € (leave it empty if there is no price yet).")
+    if values.get("bill_amount") is not None and _money(values["bill_amount"]) <= 0:
+        raise ValueError("The total must be more than 0 € (leave it empty to use the rate).")
     db.execute("UPDATE orders SET " + ",".join(f"{key}=?" for key in values) + " WHERE id=?", (*values.values(), order["id"]))
     oc = load_order_of(order)
     lines = _lines(db, "(o.load_order=? OR o.number=?) AND o.status='Completed' AND o.invoice_id IS NULL", (oc, oc)) \
@@ -491,6 +499,10 @@ def create_invoice(db, data, user=""):
     lines = _lines(db, f"o.id IN ({','.join('?' * len(ids))})", ids)
     if sum(len(line["order_ids"]) for line in lines) != len(ids):
         raise ValueError("A trip of this invoice no longer exists. Refresh and try again.")
+    # Only delivered trips are invoiced: every order of every line (all the routes of a merged OC).
+    for row in db.execute(f"SELECT number, status FROM orders WHERE id IN ({','.join('?' * len(ids))}) ORDER BY id", ids):
+        if row["status"] != "Completed":
+            raise ValueError(f"{row['number']} is not delivered yet.")
     for line in lines:
         if line["invoice_id"]:
             raise ValueError(f"{line['number']} is already on an invoice.")
@@ -498,6 +510,8 @@ def create_invoice(db, data, user=""):
             if line.get("wait"):
                 raise ValueError(f"{line['number']}: {line['wait']}.")
             raise ValueError(f"{line['number']}: enter the {' and '.join(line['missing'])} first.")
+        if not line["amount"] or line["amount"] <= 0:
+            raise ValueError(f"{line['number']}: the price must be more than 0 €.")
     all_issuers = issuers(db)
     keys = {(l["client_id"], l["period"], _issuer_for(l["carrier"], all_issuers)["id"],
              l["loading_id"] if l["by_loading"] else 0) for l in lines}
@@ -552,6 +566,8 @@ def create_invoice(db, data, user=""):
     base = _money(trips + index_amount)
     iva, irpf = _money(base * iva_pct / 100), _money(base * irpf_pct / 100)
     total = _money(base + iva - irpf)
+    if base <= 0 or total <= 0:
+        raise ValueError("The invoice total must be more than 0 €.")
     issuer_data = {k: issuer[k] for k in ("name", "nif", "address", "postal_code", "city", "country", "iban", "own",
                                           "contact", "registry")}
     accounts = issuer["accounts"]

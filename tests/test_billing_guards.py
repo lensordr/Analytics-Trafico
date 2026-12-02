@@ -1,0 +1,113 @@
+"""Billing guards: a price of 0 is never a price, only delivered trips are invoiced, cents rounded half up."""
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import app
+import billing
+from storage import connect, initialize
+
+
+class BillingGuardTests(unittest.TestCase):
+    def setUp(self):
+        here = patch.object(app.routing, "api_key", return_value="")  # no live HERE calls
+        here.start()
+        self.addCleanup(here.stop)
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.database = Path(self.temp.name) / "test.sqlite3"
+        initialize(self.database)
+        with connect(self.database) as db:
+            app.save_master(db, "trailers", {"plate": "TR-001"})
+            self.driver = app.save_master(db, "drivers", {"name": "Test Driver", "carrier": "Test Carrier"})
+            self.a = app.save_master(db, "locations", {"company": "Warehouse A", "city": "Madrid", "postal_code": "28001",
+                                                       "country": "Spain", "lat": 40.42, "lon": -3.68})
+            self.b = app.save_master(db, "locations", {"company": "Warehouse B", "city": "Paris", "postal_code": "75001",
+                                                       "country": "France", "lat": 48.86, "lon": 2.34})
+            self.truck = app.save_master(db, "trucks", {"plate": "TEST-001", "trailer": "TR-001", "driver_id": self.driver,
+                                                        "operation": "International", "location_id": self.a,
+                                                        "available_from": "2030-01-07T08:00"})
+            db.execute("UPDATE locations SET nif='B123', address='Calle 1' WHERE id=?", (self.a,))
+            own = billing.issuers(db)[0]
+            billing.save_issuer(db, {**own, "name": "Malcom", "nif": "B9", "address": "Calle 1", "city": "Castellgalí",
+                                     "iban": "ES00"})
+
+    def order(self, db, day="07", done=2, **extra):
+        """An order for client A; `done` = how many of its two stops are confirmed (2 = delivered)."""
+        payload = {"truck_id": self.truck, "driver_id": self.driver, "trailer": "TR-001", "loading_id": self.a,
+                   "unloading_id": self.b, "pickup_at": f"2030-01-{day}T08:00", "route_mode": "manual", "timing": "manual",
+                   "distance_km": 0, "driving_hours": 0, "loading_hours": 1, "unloading_hours": 1, "clock": {},
+                   "clock_confirmed": False, "unloading_arrive_at": f"2030-01-{day}T15:00", "client_id": self.a,
+                   "rate_basis": "trip", "rate": 900, **extra}
+        order = app.create_order(db, payload)
+        for seq in range(1, done + 1):
+            app.set_stop_status(db, {"order_id": order, "seq": seq,
+                                     "done_at": f"2030-01-{day}T{'08' if seq == 1 else '15'}:00"})
+        return order
+
+    def line(self, db, order):
+        return next(l for l in billing._lines(db, "o.id=?", (order,)))
+
+    def test_rate_zero_is_missing_price_and_cannot_be_invoiced(self):
+        with connect(self.database) as db:
+            order = self.order(db)
+            db.execute("UPDATE orders SET rate=0, price_eur=NULL WHERE id=?", (order,))  # e.g. an imported tariff at 0
+            line = self.line(db, order)
+            self.assertIsNone(line["amount"])
+            self.assertIn("price", line["missing"])
+            with self.assertRaisesRegex(ValueError, "price"):
+                billing.create_invoice(db, {"order_ids": [order]})
+            with self.assertRaisesRegex(ValueError, "more than 0"):
+                billing.save_line(db, {"order_id": order, "rate": 0})
+            # A typed total of 0 already in the database is not a price either.
+            db.execute("UPDATE orders SET bill_amount=0 WHERE id=?", (order,))
+            self.assertIn("price", self.line(db, order)["missing"])
+            from tariffs import order_amount
+            self.assertIsNone(order_amount({"rate_basis": "trip", "rate": 0, "price_eur": None}, []))
+            self.assertIsNone(order_amount({"rate_basis": "trip", "rate": None, "price_eur": 0}, []))
+
+    def test_amount_manual_zero_refused_and_clearing_allowed(self):
+        with connect(self.database) as db:
+            order = self.order(db)
+            with self.assertRaisesRegex(ValueError, "more than 0"):
+                billing.save_line(db, {"order_id": order, "amount": 0})
+            with self.assertRaisesRegex(ValueError, "more than 0"):
+                billing.save_line(db, {"order_id": order, "amount": "0"})
+            self.assertEqual(billing.save_line(db, {"order_id": order, "amount": 450})["line"]["amount"], 450)
+            saved = billing.save_line(db, {"order_id": order, "amount": ""})  # cleared: back to the rate
+            self.assertEqual(saved["line"]["amount"], 900)
+            self.assertIsNone(saved["line"]["amount_manual"])
+
+    def test_only_delivered_orders_are_invoiced(self):
+        with connect(self.database) as db:
+            planned = self.order(db, "07", done=0)
+            transit = self.order(db, "08", done=1)
+            cancelled = self.order(db, "09", done=2)
+            delivered = self.order(db, "10", done=2)
+            db.execute("UPDATE orders SET status='Cancelled' WHERE id=?", (cancelled,))
+            numbers = {r["id"]: r["number"] for r in db.execute("SELECT id, number FROM orders")}
+            for order in (planned, transit, cancelled):
+                with self.assertRaisesRegex(ValueError, f"{numbers[order]} is not delivered yet"):
+                    billing.create_invoice(db, {"order_ids": [order]})
+                with self.assertRaisesRegex(ValueError, "not delivered yet"):
+                    billing.create_invoice(db, {"order_ids": [delivered, order]})
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM invoices").fetchone()[0], 0)
+            made = billing.create_invoice(db, {"order_ids": [delivered]})
+            self.assertEqual(db.execute("SELECT total FROM invoices WHERE id=?", (made["id"],)).fetchone()[0], 1089.0)
+
+    def test_cents_rounded_half_up(self):
+        line = {"amount_manual": None, "rate": 13, "basis": "loading_t", "weight_kg": 20005, "price_eur": None}
+        self.assertEqual(billing.line_amount(line), 260.07)  # 20.005 t × 13 €/t = 260.065
+        self.assertEqual(billing.line_amount({**line, "basis": "trip", "rate": 0}), None)
+        with connect(self.database) as db:
+            order = self.order(db, rate_basis="loading_t", rate=13)
+            billing.save_line(db, {"order_id": order, "weight_kg": 20005})
+            made = billing.create_invoice(db, {"order_ids": [order], "iva_pct": 0})
+            self.assertEqual(db.execute("SELECT base FROM invoices WHERE id=?", (made["id"],)).fetchone()[0], 260.07)
+
+
+if __name__ == "__main__":
+    unittest.main()

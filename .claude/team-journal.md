@@ -1,0 +1,28 @@
+# MalcomTrans team journal
+
+Kept by the manager. Newest first. Each entry: date · team(s) · task · result · open items.
+
+## 2026-12-02 · facturare + planificare + calitate · Etapa 1 (money) fixes — committed and pushed (user OK)
+- facturare: price ≤ 0 never a price (line_amount, save_line, create_invoice, order_amount, JS orderAmount/applyTariff/today);
+  create_invoice only Completed orders; half-up cent rounding (billing.py + billing.js preview). tests/test_billing_guards.py.
+- planificare: orders.refuse_if_invoiced on edit/undo/confirm/move/stretch/eta/park/assign_tractor/relay pickup;
+  orders.cancel_order: only Planned; confirmed time not moved into the future; UI hides cancel/undo/drag. tests/test_planning_guards.py.
+- manager: sub-cent manual total (0.004) now counts as missing price.
+- calitate: 93 tests OK; API end-to-end on a snapshot copy all pass; UI views load.
+- Open: DeCA prepare and driver link can still change stop weight/material on invoiced orders (no money effect: billing uses
+  bill_weight_kg); order form still stores rate 0 (billing treats it as missing).
+
+## 2026-12-02 · all teams · Team created, first full audit
+- Teams: facturare, tarife, planificare, date-baza, calitate, auditor-date (`.claude/agents/`).
+- Audit (read-only, snapshot 10:10) done by 5 teams; no file changed. Top open items:
+  - P1 money: invoiced orders can be undone/edited/cancelled/moved (no invoice_id check outside billing.py);
+    rate 0 / amount 0 invoiced as priced; create_invoice accepts non-Completed orders; In-transit orders can be cancelled
+    (trip lost from billing and pay); 54 app orders Completed without bill_weight_kg (stop weight 24 t not used).
+  - P1 legal: cancel deletes invoices and reuses numbers out of date order (rectificativa / VeriFactu) — ask accountant.
+  - P2: DeCA from driver page uses loading place as cargador (driverlinks.py:71; order 304/16033 wrong);
+    DeCA shows MalcomTrans as effective carrier for subcontractors; DeCA not frozen; plates carry nicknames.
+  - P2 planning: confirm past a Tractor change with no tractor (16037 live); undo paths lose trailers (6 lost trailers live);
+    edit wipes assign_tractor pickup; Python tractor_segments lacks the JS leftBy rule.
+  - P3 data: duplicate place 1197 vs 164 (CELSA) → 126 orders without tariff link; 7–9 duplicate place pairs; NIF clash 1203/1204;
+    duplicate tariffs 1156/1166; rounding half-cent; driver links not revocable.
+  - Question for user: WT-17368/69 billed at 54 €/t on V-583 (bill_rate typed) vs order/tariff 45.

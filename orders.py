@@ -20,6 +20,34 @@ MAX_EXTRA_STOPS = 6
 TIMINGS = ("manual", "rules")
 
 
+def refuse_if_invoiced(db, order):
+    """An order on an invoice keeps its times, stops, vehicles and price: the invoice (and the pay) were made from them."""
+    if order.get("invoice_id"):
+        row = db.execute("SELECT number FROM invoices WHERE id=?", (order["invoice_id"],)).fetchone()
+        raise ValueError(f"{order['number']} is on invoice {row['number'] if row else order['invoice_id']}: "
+                         "cancel the invoice first.")
+
+
+def cancel_order(db, order_id):
+    """Cancel an order: only while it is Planned (no stop confirmed) and not on an invoice."""
+    order = item(db, "orders", order_id)
+    refuse_if_invoiced(db, order)
+    if order["status"] == "Cancelled":
+        raise ValueError(f"{order['number']} is already cancelled.")
+    if order["status"] == "Completed":
+        raise ValueError("Completed orders cannot be cancelled.")
+    if order["status"] != "Planned":
+        raise ValueError(f"{order['number']} has already started: undo its stops first, or let it finish.")
+    later = [o for o in rows(db, "orders") if o["status"] != "Cancelled" and o["id"] != order["id"]
+             and o["driver_id"] == order["driver_id"] and parse_time(o["pickup_at"]) >= parse_time(order["available_at"])
+             and uses_rules(o["plan"])]
+    if later:
+        raise ValueError("Cancel this driver's later orders first; their clocks depend on this order.")
+    begin_write(db)
+    db.execute("UPDATE orders SET status='Cancelled' WHERE id=?", (order["id"],))
+    return order
+
+
 def order_timing(data):
     """`manual`: the dispatcher enters each arrival time (as told by the driver), no driving clock.
     `rules`: times are calculated from driving hours with the EU driving-rules clock."""
@@ -483,6 +511,8 @@ def next_order_number(db):
 
 def create_order(db, data):
     # All reads and checks first, then every write at the end: on Turso the writes go out as one batch.
+    if data.get("id"):
+        refuse_if_invoiced(db, item(db, "orders", data["id"]))
     begin_write(db)
     truck, driver, trailer_item, stops, pickup, initial, route, plan = build_plan(db, data)
     # Trailer plates typed as text are created with this order; give them ids now.
@@ -617,6 +647,7 @@ def assign_tractor(db, data):
     there, days later. The trailer stays parked until it is picked up (button, or the next stop confirmed); the later
     stops move when the pickup makes them late."""
     order = item(db, "orders", data.get("order_id"))
+    refuse_if_invoiced(db, order)
     if order["status"] in ("Cancelled", "Completed"):
         raise ValueError(f"This order is {order['status'].lower()}.")
     stops = order_stop_rows(db, order["id"])
@@ -666,6 +697,7 @@ def assign_tractor(db, data):
 def relay_picked_up(db, data):
     """The next tractor took the parked trailer: it is on that tractor from now (or the time given)."""
     order = item(db, "orders", data.get("order_id"))
+    refuse_if_invoiced(db, order)
     stops = order_stop_rows(db, order["id"])
     try:
         stop = next(s for s in stops if s["seq"] == int(data.get("seq")) and s["kind"] == "Tractor change")
@@ -720,6 +752,7 @@ def park_after_stop(db, data):
     no tractor yet is added to the order. When stop `seq` is already confirmed the trailer is parked now (at `done_at`):
     it is taken off the tractor and the first tractor is free from there."""
     order = item(db, "orders", data.get("order_id"))
+    refuse_if_invoiced(db, order)
     if order["status"] in ("Cancelled", "Completed"):
         raise ValueError(f"This order is {order['status'].lower()}.")
     stops = order_stop_rows(db, order["id"])
@@ -803,6 +836,7 @@ def tractor_km(order, stops, route=None):
 def set_stop_status(db, data):
     """Confirm (or undo) one stop. Stops are confirmed in order; the last unloading completes the order."""
     order = item(db, "orders", data.get("order_id"))
+    refuse_if_invoiced(db, order)
     if order["status"] == "Cancelled":
         raise ValueError("This order is cancelled.")
     stops = order_stop_rows(db, order["id"])
@@ -928,6 +962,7 @@ def move_order(db, data):
     """Drag on Daily planning: the stops not yet confirmed move by `minutes` (earlier or later, other days too).
     A completed trip moves (or stretches) as a whole, its confirmed times with it."""
     order = item(db, "orders", data.get("order_id"))
+    refuse_if_invoiced(db, order)
     try:
         minutes = int(data.get("minutes"))
     except (TypeError, ValueError):
@@ -955,6 +990,7 @@ def move_order(db, data):
 def retime_completed(db, order, stops, minutes, stretch):
     """A completed trip (green card) moved or made longer/shorter: every time of it (planned and confirmed by the
     driver) moves, or stretches in proportion from its start. The client keeps seeing the real confirmation times."""
+    refuse_if_invoiced(db, order)
     begin_write(db)
     start, end = parse_time(order["pickup_at"]), parse_time(order["available_at"])
     shift = timedelta(minutes=minutes)
@@ -965,6 +1001,10 @@ def retime_completed(db, order, stops, minutes, stretch):
         at = lambda value: stamp(start + (parse_time(value) - start) * factor) if value else value
     else:
         at = lambda value: stamp(parse_time(value) + shift) if value else value
+    # A confirmed time that already happened cannot be moved to after now.
+    now = datetime.now(UTC)
+    if any(s["done_at"] and parse_time(s["done_at"]) <= now < parse_time(at(s["done_at"])) for s in stops):
+        raise ValueError(f"{order['number']}: a confirmed time cannot be moved into the future.")
     for s in stops:
         s["planned_at"], s["planned_end_at"], s["done_at"] = at(s["planned_at"]), at(s["planned_end_at"]), at(s["done_at"])
         db.execute("UPDATE order_stops SET planned_at=?, planned_end_at=?, done_at=? WHERE id=?",
@@ -990,6 +1030,7 @@ def retime_completed(db, order, stops, minutes, stretch):
 def stretch_order(db, order, stops, minutes):
     """The card made longer or shorter: the trip ends `minutes` later (or earlier) and every stop not yet confirmed
     (loading, road, unloading) stretches with it, in proportion. Confirmed stops stay as they were."""
+    refuse_if_invoiced(db, order)
     begin_write(db)
     done = [s for s in stops if s["status"] == "Done"]
     anchor = parse_time(done[-1]["done_at"] or done[-1]["planned_end_at"]) if done else parse_time(stops[0]["planned_at"])
@@ -1026,6 +1067,7 @@ def update_stop_eta(db, data):
     """New planned arrival for a stop not yet confirmed (e.g. the driver calls with a new ETA).
     Later unconfirmed stops move by the same amount, so their handling times stay the same."""
     order = item(db, "orders", data.get("order_id"))
+    refuse_if_invoiced(db, order)
     if order["status"] in ("Cancelled", "Completed"):
         raise ValueError(f"This order is {order['status'].lower()}; its times can no longer change.")
     stops = order_stop_rows(db, order["id"])

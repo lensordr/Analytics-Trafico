@@ -90,10 +90,11 @@ def order_price(db, data, stops):
 
 def order_amount(order, stops):
     """Price of an order in €, or None when it cannot be calculated (no rate, or a price per hour)."""
-    if order.get("price_eur") is not None:
+    # A price of 0 is never a price (an imported tariff at 0 means "check it").
+    if order.get("price_eur") is not None and order["price_eur"] > 0:
         return order["price_eur"]
     basis, rate = order.get("rate_basis"), order.get("rate")
-    if rate is None or not basis:
+    if rate is None or rate <= 0 or not basis:
         return None
     if basis == "trip":
         return round(rate, 2)
