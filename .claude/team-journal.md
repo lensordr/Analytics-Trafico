@@ -2,6 +2,18 @@
 
 Kept by the manager. Newest first. Each entry: date · team(s) · task · result · open items.
 
+## 2026-12-02 · manager · Small UI asks — committed and pushed (user OK)
+- WhatsApp driver message drops the automatic "Next load after <number>" note; new next-load orders no longer get it.
+- Clients: Key clients block is a <details>, folded by default (state kept across redraws).
+- Tariffs: client filter is a typeable search (searchSelectField, hidden #tariff-client) instead of a dropdown.
+
+## 2026-12-02 · manager · Live updates between computers — committed and pushed (user OK)
+- server.py: CHANGES counter bumped after every POST (not /login, /api/preview, /api/clock, oauth); GET /api/changes
+  {n, boot}. events.js liveUpdate(): every 5 s asks /api/changes, on change reloads /api/state (ETag) and re-renders,
+  skipped while a modal is open / typing / dragging; map, analytics, billing, settings, datacheck only update counters.
+  Checked with two tabs on a copy. Single Render instance assumed (counter is in memory).
+- Past-day new order: could not reproduce (plan-slot and New order both use the selected day) — asked the user where.
+
 ## 2026-12-02 · manager (tarife area) · Tariffs with stops between loading and unloading — committed and pushed (user OK)
 - tariffs.via (JSON [{kind Loading|Unloading, location_id}], '' = plain route); save_tariff validates it, duplicate check
   includes it; tariffs.route_matches: a tariff with stops fits only orders with exactly those loadings/unloadings in order

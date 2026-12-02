@@ -45,6 +45,10 @@ from upcoming import weekly_availability
 
 ROOT = Path(__file__).resolve().parent
 TOKEN = secrets.token_urlsafe(32)
+# Saved changes since the server started (see /api/changes); BOOT_ID tells the pages the server restarted.
+CHANGES = {"n": 0}
+BOOT_ID = secrets.token_hex(4)
+READ_ONLY_POSTS = {"/login", "/api/preview", "/api/clock", "/oauth/register", "/oauth/token", "/oauth/authorize"}
 # What the workshop account may save: the km of the oil changes and the month-end km, nothing else.
 # Installable app (PWA): the manifest, its icons and the service worker load before signing in.
 PWA_FILES = ("/manifest.webmanifest", "/sw.js", "/icon-180.png", "/icon-192.png", "/icon-512.png")
@@ -540,6 +544,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.wfile.write(body)
         if path not in ("/style.css","/driver.css","/driver.js","/client.css","/client.js")+PWA_FILES and not self.signed_in():
             return self.send_body(401,{"error":"Please sign in again."}) if path.startswith("/api/") else self.redirect("/login")
+        if path == "/api/changes":
+            # Asked every few seconds by each open page: a cheap counter of saved changes, so other computers
+            # reload the data right after someone saves something (then /api/state answers 304 when nothing moved).
+            return self.send_body(200, {"n": CHANGES["n"], "boot": BOOT_ID}, headers={"Cache-Control": "no-store"})
         if self.service_user() and path.startswith(("/api/", "/tiles/")) and path != "/api/state":
             return self.send_body(403, {"error": "This account can only see ITV and maintenance."})
         tile = re.fullmatch(r"/tiles/(\d{1,2})/(\d{1,7})/(\d{1,7})\.png", path)
@@ -625,6 +633,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_static(ROOT/"static"/filename,mime)
 
     def do_POST(self):
+        try:
+            return self.handle_post()
+        finally:
+            # Anything sent (office, driver page, client page) may have changed the data: open pages reload it.
+            if urlsplit(self.path).path not in READ_ONLY_POSTS:
+                CHANGES["n"] += 1
+
+    def handle_post(self):
         if self.valid_host() and urlsplit(self.path).path == "/login":
             return self.handle_login()
         if self.valid_host() and re.fullmatch(r"/s/[A-Za-z0-9_-]{8,64}/photo", urlsplit(self.path).path):

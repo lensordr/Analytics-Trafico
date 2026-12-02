@@ -109,7 +109,7 @@ document.addEventListener('click',async event=>{const nav=event.target.closest('
     const parts=orderParts(o),p=parts.find(x=>x.first===Number(button.dataset.first))||parts.at(-1),last=p===parts.at(-1),truck=state.trucks.find(t=>t.id===p.truck_id);
     const end=partStops(o,p).at(-1),until=last?o.available_at:p.end,ready=until&&new Date(until)>new Date(state.now)?until:state.now;
     const trailerId=last?finalTrailerId(o):truck?.trailer_id,trailer=(state.trailers||[]).find(t=>t.id===trailerId)?.plate||(last&&trailerId===o.trailer_id?o.trailer:'');
-    openOrder({truck_id:p.truck_id||o.truck_id,driver_id:truck?.driver_id||p.driver_id||(p.first===1?o.driver_id:'')||'',trailer_id:trailerId||'',trailer,loading_id:end?.location_id||o.unloading_id,pickup_at:ready,notes:'Next load after '+o.number});await carryOrderClock($('#order-form'));return;}
+    openOrder({truck_id:p.truck_id||o.truck_id,driver_id:truck?.driver_id||p.driver_id||(p.first===1?o.driver_id:'')||'',trailer_id:trailerId||'',trailer,loading_id:end?.location_id||o.unloading_id,pickup_at:ready});await carryOrderClock($('#order-form'));return;}
   if(action==='quick-location'){const slot=button.dataset.slot,picker=form.querySelector(`[data-search-select="${slot}"]`),typed=picker&&!searchHidden(picker).value?picker.querySelector('.search-select-input').value.trim():'';openMaster('locations',null,{draft:orderData(form),slot,prefill:newPlace(slot,typed)});return;}
   if(action==='search-order-location'){button.disabled=true;const slot=button.dataset.slot;await searchOrderLocation(form,slot,$('#order-query-'+slot,form).value.trim());return;}
   if(action==='confirm-order-location'){button.disabled=true;await confirmOrderLocation(form,button.dataset.slot,Number(button.dataset.index));return;}
@@ -195,8 +195,21 @@ $('#close-modal').addEventListener('click',()=>$('#modal').close());
   modal.addEventListener('input',()=>{modal._dirty=true;});
   modal.addEventListener('click',event=>{if(downOutside&&outside(event)&&!modal._dirty)modal.close();downOutside=false;});}
 // Every minute: fetch the latest data so delivery alerts appear on time (not while a form is open or a field is in use).
-setInterval(async()=>{if(!state||document.hidden)return;if($('#modal').open||kmEditing||document.activeElement?.matches?.('input,select,textarea')){updateAlertCount();return;}
-  try{if(!await loadState()){updateAlertCount();return;}$('#nav-count').textContent=state.orders.filter(x=>x.status==='Planned'||x.status==='In transit').length;if(view==='planner'){if(!ptDrag&&!ptRowDrag&&!$('#modal')?.open)render();}else{updateAlertCount();updateItvCount();}}catch(error){}},60000);
+// Live updates: every 5 s each open page asks the server whether anything was saved (a tiny answer). If so it reloads
+// the data and redraws the page, so other computers see a change without refreshing. Never while a form is open,
+// something is typed or a card is dragged (it is retried 5 s later). Map, Analytics, Billing and Settings only update
+// their counters (they keep their own data, zoom or typing). Every minute the data is checked anyway.
+let seenChanges='';
+const LIVE_SKIP_VIEWS=['map','analytics','billing','settings','datacheck'];
+async function liveUpdate(full=false){if(!state||document.hidden)return;let mark='';
+  if(!full){try{const response=await fetch('/api/changes',{cache:'no-store'});if(!response.ok)return;const c=await response.json();mark=c.boot+':'+c.n;}catch(error){return;}if(mark===seenChanges)return;}
+  if($('#modal').open||kmEditing||ptDrag||ptRowDrag||document.activeElement?.matches?.('input,select,textarea')){updateAlertCount();return;}
+  try{const changed=await loadState();if(mark)seenChanges=mark;if(!changed){updateAlertCount();return;}$('#nav-count').textContent=state.orders.filter(x=>x.status==='Planned'||x.status==='In transit').length;
+    if(LIVE_SKIP_VIEWS.includes(view)){updateAlertCount();updateItvCount();updateBillingCount();return;}
+    const main=$('#main'),y=window.scrollY,inner=main?main.scrollTop:0;render();window.scrollTo(0,y);if(main)main.scrollTop=inner;if(view==='upcoming')await loadUpcoming();}catch(error){}}
+setInterval(()=>liveUpdate(),5000);
+setInterval(()=>liveUpdate(true),60000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)liveUpdate();});
 // Installable app: opens from the home screen in its own window (the worker caches nothing).
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
 refresh().catch(error=>{$('#main').innerHTML=empty('Could not connect to the local server',esc(error.message));toast(error.message,true);});

@@ -33,7 +33,8 @@ function whatsappText(o,lang,link='',partFirst=1){const t=WA_TEXT[lang]||WA_TEXT
     if(s.kind==='Tractor change'&&s.seq===part.first){const carried=[...new Set(orderStops(o).filter(x=>x.seq<s.seq&&x.kind==='Loading'&&x.material).map(x=>x.material.split(' · ').pop()))];if(carried.length)lines.push(`${t.material}: ${carried.join(', ')}`);}
     lines.push(`📍 ${t.map}: ${mapsPlaceUrl(p)}`);}
   const route=mapsRouteUrl(stops.map(s=>getLocation(s.location_id)));if(route)lines.push('',bold(`🗺️ ${t.route.toUpperCase()}:`),route);
-  if(o.notes)lines.push('',`${t.notes}: ${o.notes}`);
+  // Office notes for the driver; the old automatic "Next load after <number>" line is not for the driver.
+  const notes=String(o.notes||'').replace(/^\s*Next load after \S+\s*$/gim,'').trim();if(notes)lines.push('',`${t.notes}: ${notes}`);
   if(!link)lines.push('',t.confirm);return lines.join('\n');}
 async function openWhatsapp(id,partFirst=1){const o=state.orders.find(x=>x.id===Number(id));if(!o)return;partFirst=Number(partFirst)||1;const part=orderParts(o).find(p=>p.first===partFirst)||orderParts(o)[0];
   // Each driver of a tractor change has their own link, for their part of the journey.

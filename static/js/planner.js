@@ -107,7 +107,7 @@ function ptPrevious(truckId,at){return state.orders.filter(o=>o.truck_id===truck
 function planSlot(track){const t=state.trucks.find(v=>v.id===Number(track.dataset.truck));if(!t)return;
   const last=Math.max(-1,...[...track.querySelectorAll('.pt-trip[data-at]:not([data-earlier])')].map(el=>Number(el.dataset.at)));
   const at=selectedDay+'T'+ptHHMM(last<0?8*60:Math.min(20*60,last+60)),prev=ptPrevious(t.id,dispatchInputInstant(at));
-  openOrder({truck_id:t.id,driver_id:prev?.driver_id||t.driver_id,trailer_id:prev?.trailer_id||t.trailer_id,trailer:prev?.trailer,loading_id:prev?.unloading_id||t.location_id||'',pickup_at:at,timing:'manual',notes:prev?'Next load after '+prev.number:''});}
+  openOrder({truck_id:t.id,driver_id:prev?.driver_id||t.driver_id,trailer_id:prev?.trailer_id||t.trailer_id,trailer:prev?.trailer,loading_id:prev?.unloading_id||t.location_id||'',pickup_at:at,timing:'manual'});}
 // Drag a card left/right among the tractor's cards of the day: it takes that place, freehand. Only the order of
 // the cards is saved; the times stay as they are (change them in the details or with the day buttons).
 document.addEventListener('pointerdown',event=>{const el=event.target.closest?.('.pt-trip[data-drag]');if(!el||event.button!==0||event.target.closest('.pt-x'))return;
