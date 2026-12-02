@@ -5,7 +5,14 @@ let billingData=null,billingError='',billingTab='pending',billingMonth='',billin
 // Trips the office unticked (left for a later invoice). Trips with data missing cannot be ticked.
 const billSkip=new Set(),billEditing=new Set();
 const billReady=l=>!l.missing.length;
-const billPicked=g=>g.lines.filter(l=>billReady(l)&&!billSkip.has(l.order_id));
+// Search (Pending): every typed word must be in the client, tractor, trip number, loading or unloading of the trip,
+// e.g. "ferimet castellbisbal". Trips the search hides are not on the invoice (only the shown ones can be ticked).
+const billWords=()=>searchNorm(billingQuery).split(' ').filter(Boolean);
+function billLineMatch(g,l){const words=billWords();if(!words.length)return true;
+  const terms=searchNorm([g.client,g.plates.join(' '),g.loading,l.number,l.from,l.to,(l.routes||[]).join(' '),l.vehicles||l.plate,l.edits?.from,l.edits?.to,l.reference,l.unload_reference].filter(Boolean).join(' '));
+  return words.every(w=>terms.includes(w));}
+const billVisible=g=>g.lines.filter(l=>billLineMatch(g,l));
+const billPicked=g=>billVisible(g).filter(l=>billReady(l)&&!billSkip.has(l.order_id));
 // Half up on the cents, the same as _money in billing.py, so the preview = the invoice.
 const billMoney=v=>Math.round((v+1e-9)*100)/100;
 const billBase=g=>billMoney(billPicked(g).reduce((n,l)=>n+(l.amount||0),0));
@@ -22,20 +29,20 @@ function billingView(){const head=heading('Billing','Delivered trips are Pending
   return head+`<div class="view-toggle bill-tabs">${tab('pending','⏳ Pending',trips)}${tab('done','✓ Done · invoices',live.length)}${tab('pay','💶 Driver pay')}${tab('issuers','🏷 Issuers',billingData.issuers.length)}</div>`
     +(billingTab==='done'?invoicesPanel():billingTab==='issuers'?issuersPanel():billingTab==='pay'?payPanel():pendingPanel());}
 function pendingPanel(){const months=[...new Set(billingData.pending.map(g=>g.month))].sort().reverse(),q=billingQuery.trim().toLowerCase();
-  const shown=billingData.pending.filter(g=>(!billingMonth||g.month===billingMonth)&&(!q||`${g.client} ${g.plates.join(' ')}`.toLowerCase().includes(q)));
+  const shown=billingData.pending.filter(g=>(!billingMonth||g.month===billingMonth)&&(!q||billVisible(g).length));
   return `<section class="panel bill-filters"><div class="field"><label for="bill-month">Month</label><select id="bill-month" data-bill-filter="month"><option value="">All months</option>${months.map(m=>`<option value="${m}" ${m===billingMonth?'selected':''}>${monthLabel(m)}</option>`).join('')}</select></div>
-  <div class="field wide"><label for="bill-q">Client or tractor</label><input id="bill-q" data-bill-filter="q" type="search" value="${esc(billingQuery)}" placeholder="Search…" autocomplete="off"></div></section>
+  <div class="field wide"><label for="bill-q">Client, tractor, loading or unloading</label><input id="bill-q" data-bill-filter="q" type="search" value="${esc(billingQuery)}" placeholder="e.g. Ferimet Castellbisbal" autocomplete="off"></div></section>
   ${shown.map(groupCard).join('')||`<section class="panel padded"><p class="subtitle">${billingData.pending.length?'Nothing in this filter.':'No delivered trips waiting for an invoice.'}</p></section>`}`;}
-function groupCard(g){const issuer=issuerOf(g.issuer_id),picked=billPicked(g),ready=g.lines.filter(billReady),left=g.lines.length-ready.length;
+function groupCard(g){const issuer=issuerOf(g.issuer_id),picked=billPicked(g),lines=billVisible(g),hidden=g.lines.length-lines.length,ready=lines.filter(billReady),left=lines.length-ready.length;
   const need=!g.client_id?'Choose the client on the orders first.':!picked.length?'Tick the trips to put on the invoice.':'';
   const info=left?`${left} trip${left>1?'s':''} not complete (${g.lines.some(l=>l.wait)?'⏳ waiting for another route, ':''}weight or price missing): left for a later invoice until completed.`:'';
   return `<section class="panel bill-group" data-group="${esc(g.key)}"><div class="bill-group-head"><div><h3>${esc(g.client||'No client')} · ${esc(g.period_label)}${g.loading?` · <span class="bill-loading">↗ ${esc(g.loading)}</span>`:''}</h3>
-  <small><strong>${picked.length} of ${g.lines.length}</strong> trip${g.lines.length>1?'s':''} ticked · <span class="plate">${esc(g.plates.join(', '))}</span> · issued by ${esc(issuer?.name||'?')}${issuer&&!issuer.own?' (on its behalf)':''}</small>${g.client_id?`<div class="bill-client-opts"><label class="bill-split"><input type="checkbox" data-bill-split="${g.client_id}" ${g.by_loading?'checked':''}> One invoice per loading point for ${esc(g.client)}</label></div>`:''}</div>
+  <small><strong>${picked.length} of ${lines.length}</strong> trip${lines.length>1?'s':''} ticked${hidden?` · <span class="bill-wait">search shows ${lines.length} of ${g.lines.length}: the other ${hidden} stay for a later invoice</span>`:''} · <span class="plate">${esc(g.plates.join(', '))}</span> · issued by ${esc(issuer?.name||'?')}${issuer&&!issuer.own?' (on its behalf)':''}</small>${g.client_id?`<div class="bill-client-opts"><label class="bill-split"><input type="checkbox" data-bill-split="${g.client_id}" ${g.by_loading?'checked':''}> One invoice per loading point for ${esc(g.client)}</label></div>`:''}</div>
   <div class="bill-group-total"><strong data-group-base>${euro(billBase(g))}</strong><small>ticked trips, before taxes</small></div>
   <button class="btn primary" data-bill="invoice" data-key="${esc(g.key)}" ${g.client_id&&picked.length?'':'disabled'} title="${esc(need||'Make the invoice of the ticked trips')}">Create invoice</button></div>
   ${need?`<p class="bill-need">${esc(need)}</p>`:''}${info?`<p class="bill-info">${esc(info)}</p>`:''}
   <div class="table-wrap"><table class="bill-table"><thead><tr><th class="bill-pick"><input type="checkbox" data-bill-all="${esc(g.key)}" aria-label="Tick all trips" ${ready.length&&picked.length===ready.length?'checked':''} ${ready.length?'':'disabled'}></th><th>Date</th><th>Trip</th><th>Material</th><th class="num">Km</th><th class="num">Weight kg</th><th class="num">Rate</th><th class="num">Total €</th><th class="bill-idx" title="Indexación on this trip">Index.</th></tr></thead>
-  <tbody>${g.lines.map(l=>billLine(l)+(billEditing.has(l.order_id)?billEditRow(l):'')).join('')}</tbody></table></div></section>`;}
+  <tbody>${lines.map(l=>billLine(l)+(billEditing.has(l.order_id)?billEditRow(l):'')).join('')}</tbody></table></div></section>`;}
 // The trip as the invoice prints it: the order's data, or what the office changed for the invoice.
 const billOriginal=l=>{const [tractor,trailer]=String(l.vehicles||l.plate||'').split(' / ');return {day:dayOf(l.day),number:l.number,from:l.from,to:l.to,reference:l.reference||'',unload_reference:l.unload_reference||'',tractor:tractor||'',trailer:trailer||''};};
 const billShown=l=>({...billOriginal(l),...(l.edits||{})});
@@ -112,7 +119,7 @@ document.addEventListener('click',async event=>{const el=event.target.closest?.(
     else if(what==='cancel-go'){el.disabled=true;const result=await api('/api/invoice-cancel',{id:Number(el.dataset.id)});$('#modal').close();await refresh();await loadBilling();toast(result.message);}}catch(error){toast(error.message,true);el.disabled=false;}});
 document.addEventListener('change',async event=>{const input=event.target;if(input.dataset?.billFilter){if(input.dataset.billFilter==='month')billingMonth=input.value;render();return;}
   if(input.dataset?.billPick||input.dataset?.billAll){const card=input.closest('.bill-group'),g=billingData.pending.find(x=>x.key===card?.dataset.group);if(!g)return;
-    const ids=input.dataset.billAll?g.lines.filter(billReady).map(l=>l.order_id):[Number(input.dataset.billPick)];
+    const ids=input.dataset.billAll?billVisible(g).filter(billReady).map(l=>l.order_id):[Number(input.dataset.billPick)];
     for(const id of ids)input.checked?billSkip.delete(id):billSkip.add(id);card.outerHTML=groupCard(g);return;}
   if(input.dataset?.billIndexed){try{await billSave(Number(input.dataset.billIndexed),{indexed:input.checked});}catch(error){input.checked=!input.checked;toast(error.message,true);}return;}
   if(input.dataset?.billEdit){const row=input.closest('[data-edit-for]'),id=Number(row.dataset.editFor),l=billingData.pending.flatMap(g=>g.lines).find(x=>x.order_id===id);if(!l)return;
