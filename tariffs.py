@@ -7,6 +7,7 @@ A tariff says what a client pays for a route from one saved location to another:
   hour        € per hour (the total is entered on the order)
 Orders keep a copy of the basis and rate, so later tariff changes never alter past orders.
 """
+import json
 from datetime import date
 
 from common import identity, item, text
@@ -37,15 +38,17 @@ def save_tariff(db, data):
     basis = data.get("basis")
     if basis not in BASES:
         raise ValueError("Choose how the price is calculated.")
-    values = {"client_id": client["id"], "from_id": origin["id"], "to_id": destination["id"], "basis": basis,
+    via = tariff_via(db, data.get("via"))
+    values = {"client_id": client["id"], "from_id": origin["id"], "to_id": destination["id"], "via": via, "basis": basis,
               "rate": number(data, "rate", None, 0, 100000), "km": number(data, "km", 0, 0, 15000),
               "price_date": price_date(data), "notes": text(data, "notes", False, 1000),
               "reference": text(data, "reference", False, 80),
               "unload_reference": text(data, "unload_reference", False, 80),
               "active": 1 if data.get("active", True) else 0}
     if values["active"]:
-        same = db.execute("SELECT id FROM tariffs WHERE client_id=? AND from_id=? AND to_id=? AND basis=? AND active=1 AND id!=?",
-                          (client["id"], origin["id"], destination["id"], basis, identity(data["id"]) if data.get("id") else 0)).fetchone()
+        same = db.execute("SELECT id FROM tariffs WHERE client_id=? AND from_id=? AND to_id=? AND via=? AND basis=? AND active=1 AND id!=?",
+                          (client["id"], origin["id"], destination["id"], via, basis,
+                           identity(data["id"]) if data.get("id") else 0)).fetchone()
         if same:
             raise ValueError(f"{client['company']} already has an active tariff for this route. Edit that one, "
                              "or untick Active on one of them.")
@@ -55,6 +58,48 @@ def save_tariff(db, data):
         return tariff["id"]
     return db.execute("INSERT INTO tariffs (" + ",".join(values) + ") VALUES (" + ",".join("?" for _ in values) + ")",
                       tuple(values.values())).lastrowid
+
+
+VIA_KINDS = ("Loading", "Unloading")
+MAX_VIA = 8
+
+
+def tariff_via(db, value):
+    """The stops between loading and unloading, stored as JSON ('' for a plain A → B route)."""
+    if value in (None, "", []):
+        return ""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            raise ValueError("Invalid stops on the route.")
+    if not isinstance(value, list) or len(value) > MAX_VIA:
+        raise ValueError(f"Add at most {MAX_VIA} stops between loading and unloading.")
+    stops = []
+    for index, stop in enumerate(value, start=2):
+        if not isinstance(stop, dict) or stop.get("kind") not in VIA_KINDS:
+            raise ValueError(f"Stop {index}: choose loading or unloading.")
+        if stop.get("location_id") in (None, "", 0, "0"):
+            raise ValueError(f"Stop {index}: choose the location.")
+        stops.append({"kind": stop["kind"], "location_id": item(db, "locations", stop["location_id"])["id"]})
+    return json.dumps(stops, separators=(",", ":")) if stops else ""
+
+
+def via_of(tariff):
+    """[(kind, location_id), ...] of a tariff's middle stops."""
+    try:
+        return [(stop["kind"], stop["location_id"]) for stop in json.loads(tariff.get("via") or "[]")]
+    except (ValueError, TypeError, KeyError):
+        return []
+
+
+def route_matches(tariff, stops):
+    """Does the order's route fit the tariff? A tariff with middle stops needs exactly those loadings/unloadings
+    in the same order; a plain tariff only looks at the first loading and the last unloading."""
+    if (tariff["from_id"], tariff["to_id"]) != (stops[0]["location"]["id"], stops[-1]["location"]["id"]):
+        return False
+    via = via_of(tariff)
+    return not via or via == [(stop["kind"], stop["location"]["id"]) for stop in stops[1:-1] if stop["kind"] in VIA_KINDS]
 
 
 def delete_tariff(db, data):
@@ -79,7 +124,7 @@ def order_price(db, data, stops):
         if client and tariff["client_id"] != client["id"]:
             raise ValueError("The chosen tariff belongs to another client.")
         client = client or item(db, "locations", tariff["client_id"])
-        if (tariff["from_id"], tariff["to_id"]) != (stops[0]["location"]["id"], stops[-1]["location"]["id"]):
+        if not route_matches(tariff, stops):
             tariff = None  # the route changed after the tariff was chosen: keep the rate, drop the link
     # The reference codes (loading, unloading): as typed on the order; without the field, the tariff's.
     ref = lambda key: (text(data, key, False, 80) if key in data else (tariff or {}).get(key, "")) or ""

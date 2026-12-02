@@ -2,6 +2,18 @@
 
 Kept by the manager. Newest first. Each entry: date · team(s) · task · result · open items.
 
+## 2026-12-02 · manager (tarife area) · Tariffs with stops between loading and unloading — committed and pushed (user OK)
+- tariffs.via (JSON [{kind Loading|Unloading, location_id}], '' = plain route); save_tariff validates it, duplicate check
+  includes it; tariffs.route_matches: a tariff with stops fits only orders with exactly those loadings/unloadings in order
+  (swaps / tractor changes ignored); plain tariffs unchanged. clientlinks prefers the plain tariff for client requests.
+- UI: tariff form "+ Extra loading/unloading", list shows "via …", client routes show and fill the extra stops,
+  order form matches tariffs by its extra stops. tests/test_tariff_via.py (3). 96 tests OK; checked in browser on a copy.
+
+## 2026-12-02 · Etapa 2 PAUSED (user) — in `git stash` "Etapa 2 in progress"
+- date-baza done (DeCA cargador, subcontractor as effective carrier with NIF warning, frozen DeCA snapshot, plain plates,
+  no weight edits on invoiced orders; tests/test_deca_guards.py). planificare unfinished (stopped at usage limit; its
+  orders.py was broken mid-work: undefined attach_trailer in set_stop_status). Resume: stash pop, then finish planificare.
+
 ## 2026-12-02 · facturare + planificare + calitate · Etapa 1 (money) fixes — committed and pushed (user OK)
 - facturare: price ≤ 0 never a price (line_amount, save_line, create_invoice, order_amount, JS orderAmount/applyTariff/today);
   create_invoice only Completed orders; half-up cent rounding (billing.py + billing.js preview). tests/test_billing_guards.py.

@@ -325,7 +325,7 @@ def request_place(db, data):
         raise ValueError("Choose the loading or the unloading.")
     place = item(db, "locations", data.get("location_id"))
     ids = {"from": request["from_id"], "to": request["to_id"], side: place["id"]}
-    tariff = db.execute("SELECT id FROM tariffs WHERE client_id=? AND from_id=? AND to_id=? AND active=1 ORDER BY id LIMIT 1",
+    tariff = db.execute("SELECT id FROM tariffs WHERE client_id=? AND from_id=? AND to_id=? AND active=1 ORDER BY via!='', id LIMIT 1",
                         (request["client_id"], ids["from"], ids["to"])).fetchone() if ids["from"] and ids["to"] else None
     db.execute(f"UPDATE load_requests SET {side}_id=?, tariff_id=? WHERE id=?",
                (place["id"], tariff["id"] if tariff else request["tariff_id"], request["id"]))

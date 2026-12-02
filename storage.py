@@ -463,6 +463,10 @@ def initialize(target):
             for column in ("reference", "unload_reference"):
                 if column not in columns:
                     db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+        # Stops of a tariff between the loading and the unloading (optional), as JSON:
+        # [{"kind": "Loading" | "Unloading", "location_id": 12}, ...]; '' = a plain A → B route.
+        if "via" not in {row["name"].lower() for row in db.execute("PRAGMA table_info(tariffs)")}:
+            db.execute("ALTER TABLE tariffs ADD COLUMN via TEXT NOT NULL DEFAULT ''")
         # Document photos (CMR / albarán) sent by the driver after each loading and unloading (photos.py).
         # order_stops.docs: '' = still to send, 'sent', 'later' (driver will send it), 'n/a' (stops done before this).
         db.execute("""CREATE TABLE IF NOT EXISTS stop_photos (
