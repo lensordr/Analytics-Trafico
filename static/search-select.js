@@ -168,6 +168,7 @@ document.addEventListener('touchend',event=>{
   if(!start||!event.changedTouches.length)return;
   const touch=event.changedTouches[0];
   if(Math.abs(touch.clientX-start.x)>10||Math.abs(touch.clientY-start.y)>10)return;
+  const tap=start.target.closest?.('[data-tap-choose]');if(tap){event.preventDefault();tap.click();return;}
   const option=start.target.closest?.('.search-select-option');if(!option)return;
   if(option.dataset.suggestValue!==undefined){event.preventDefault();suggestPick(option.dataset.suggestValue);return;}
   const wrapper=option.closest('[data-search-select]');

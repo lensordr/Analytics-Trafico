@@ -50,6 +50,7 @@ document.addEventListener('click',async event=>{const nav=event.target.closest('
   if(action==='plan-slot'){planSlot(button,event.clientX);return;}
   if(action==='move-order'){button.disabled=true;const result=await api('/api/order-move',{order_id:Number(id),minutes:Number(button.dataset.minutes)});plannerSel=Number(id);await refresh();toast(result.message+(result.warning?' '+result.warning:''),!!result.warning);return;}
   if(action==='plan-truck'){const t=state.trucks.find(x=>x.id===Number(id));openOrder({truck_id:t.id,driver_id:t.driver_id,trailer_id:t.trailer_id,loading_id:t.location_id||'',pickup_at:selectedDay+'T08:00'});return;}
+  if(action==='oc-go'){ocGo(id);return;}
   if(action==='open-deca'){const fromCard=!!button.closest('#modal');openDeca(id);if(fromCard)modalBack(id);return;}
   if(action==='map-marker'){mapMarkerClick(button.dataset.marker);return;}
   if(action==='map-focus'){focusTruck(id);return;}

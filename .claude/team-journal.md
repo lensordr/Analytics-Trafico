@@ -2,6 +2,14 @@
 
 Kept by the manager. Newest first. Each entry: date · team(s) · task · result · open items.
 
+## 2026-12-03 · manager · OC search (planning, analytics) + move a trip to another client block — committed and pushed (user OK)
+- OC = orders.load_order, else the order number (same as billing.load_order_of). planner.js "Find an OC…": matches with
+  loading day; click → that day, trip selected (or the card if not on the timeline). analytics.js "OC / order no." filter
+  (all dates and statuses while typed); history shows OC under WT numbers. search-select.js: [data-tap-choose] tap on iPad.
+- billing.move_client + /api/billing-move-client: ✎ row "Client · invoice block" changes orders.client_id of the line's
+  orders (Completed, not invoiced only), with a confirm. Use case: two Tega clients (Activos Industriales / Gestió Ambiental).
+- Checked on a live copy (OC 15750 → 16 Nov; WT-17375 moved to Tega Gestió). test_billing_guards +1; 103 tests OK.
+
 ## 2026-12-03 · manager · Back to the card from WhatsApp / DeCA — committed and pushed (user OK)
 - forms.js modalBack(orderId): adds "← Back to the card" (order-detail action) on #wa-form / #deca-form when opened from
   the order card (events.js open-whatsapp / open-deca check the button is inside #modal). Planner side panel unchanged.

@@ -5,6 +5,26 @@
 // Click a card for its actions on the right, drag it left/right to change the order, click an empty place on a row to plan
 // a new load. The full lists stay below, folded.
 const PT_FROM=5*60,PT_TO=21*60,PT_LANE=34,PT_SNAP=15;let plannerChip='all',plannerTab='timeline',plannerSel=null,ptDrag=null,ptJustDragged=false;
+document.addEventListener('input',event=>{if(event.target.id==='filter-oc'){ocQuery=event.target.value;ocShow();}});
+document.addEventListener('click',event=>{if(!event.target.closest?.('.pt-oc')){const box=$('#pt-oc-results');if(box)box.hidden=true;}else if(event.target.id==='filter-oc')ocShow();});
+// OC = Witruck's loading order (load_order) or, for orders made here, the order number (as Billing reads it).
+const orderOc=o=>String(o.load_order||o.number||'');
+const ocFound=(o,q)=>orderOc(o).toLowerCase().includes(q)||String(o.number||'').toLowerCase().includes(q);
+const ocLoadingDay=o=>dayOf(orderStops(o).find(s=>s.kind==='Loading')?.planned_at||o.pickup_at);
+let ocQuery='';
+// Orders whose OC or number contains the text (2+ characters): exact OC first, then the newest loading day.
+function ocResults(){const q=ocQuery.trim().toLowerCase();if(q.length<2)return '';
+  const found=state.orders.filter(o=>ocFound(o,q)).sort((a,b)=>(orderOc(b).toLowerCase()===q)-(orderOc(a).toLowerCase()===q)||ocLoadingDay(b).localeCompare(ocLoadingDay(a)));
+  if(!found.length)return `<p class="pt-oc-none">No order with OC “${esc(ocQuery.trim())}”.</p>`;
+  return found.slice(0,12).map(o=>{const stops=orderStops(o),from=getLocation(stops.find(s=>s.kind==='Loading')?.location_id),to=getLocation([...stops].reverse().find(s=>s.kind==='Unloading')?.location_id),day=ocLoadingDay(o);
+    return `<button type="button" class="pt-oc-item" data-action="oc-go" data-id="${o.id}" data-tap-choose><strong>OC ${esc(orderOc(o))}${orderOc(o)!==String(o.number)?` <small>${esc(o.number)}</small>`:''}</strong><span class="pt-oc-day">${day?formatDay(day):'—'}</span><small>${esc(o.plate||'')} · ${esc(from?.city||'?')} → ${esc(to?.city||'?')} · ${esc(o.status)}</small></button>`;}).join('')+(found.length>12?`<p class="pt-oc-none">${found.length-12} more · type more of the OC</p>`:'');}
+function ocShow(){const box=$('#pt-oc-results');if(!box)return;box.innerHTML=ocResults();box.hidden=!box.innerHTML;
+  // Opens to the left of the box; when the box sits on the left (narrow screen), to the right.
+  box.style.left=box.style.right='';if(!box.hidden&&box.getBoundingClientRect().left<($('#main')?.getBoundingClientRect().left||0)+8){box.style.left='0';box.style.right='auto';}}
+// Go to the loading day of the order and select it on the timeline.
+function ocGo(id){const o=state.orders.find(x=>x.id===Number(id));if(!o)return;ocQuery='';plannerTab='timeline';plannerChip='all';filters.plate='';
+  const day=ocLoadingDay(o);if(day)selectedDay=day;plannerSel=o.id;render();
+  const trip=document.querySelector(`.pt-trip[data-id="${o.id}"]`);if(trip)trip.scrollIntoView({block:'center',inline:'center'});else orderDetail(o.id);}
 const madridClock=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Madrid',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 function madridAt(value){const p=Object.fromEntries(madridClock.formatToParts(new Date(value)).map(x=>[x.type,x.value]));return {day:`${p.year}-${p.month}-${p.day}`,min:Number(p.hour)*60+Number(p.minute)};}
 // Minutes on the selected day, clipped to the visible window.
@@ -41,7 +61,7 @@ function plannerView(){const rows=plannerRows(),isFree=r=>r.free||r.idle,count=k
   <div id="pt-todo" hidden>${todoPanel()}${itvPanel()}</div><div id="pt-alerts" hidden>${alertsPanel()}</div>
   ${plannerTabs()}${plannerTab==='parked'?parkedTrailersView():`
   <div class="pt-chips">${chip('all','All',rows.length)}${chip('late','Late',count('late'))}${chip('go','On the road',count('go'))}${chip('plan','Planned',count('plan'))}${chip('done','Done',count('done'))}${chip('free','Free',count('free'))}
-  <span class="pt-spacer"></span><input id="filter-plate" class="pt-search" data-filter="plate" data-suggest="plates" autocomplete="off" placeholder="Find a tractor…" value="${esc(filters.plate)}" aria-label="Find a tractor"></div>
+  <span class="pt-spacer"></span><input id="filter-plate" class="pt-search" data-filter="plate" data-suggest="plates" autocomplete="off" placeholder="Find a tractor…" value="${esc(filters.plate)}" aria-label="Find a tractor"><div class="pt-oc"><input id="filter-oc" class="pt-search" type="search" autocomplete="off" placeholder="Find an OC…" value="${esc(ocQuery)}" aria-label="Find a loading order (OC)"><div id="pt-oc-results" class="pt-oc-results" ${ocResults()?'':'hidden'}>${ocResults()}</div></div></div>
   <div class="pt-layout"><section class="panel pt-board"><div class="pt-scroll"><div class="pt-grid">
   ${shown.map(row).join('')||`<div class="pt-empty">${empty(rows.length?'No tractor in this filter':'No trips on this day',rows.length?'Choose another filter above.':'Add a loading order, or pick another day.','new-order','New order')}</div>`}
   </div></div>

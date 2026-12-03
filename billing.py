@@ -437,6 +437,25 @@ def billing_state(db, data=None):
             "invoices": invoices}
 
 
+def move_client(db, data):
+    """Put a delivered trip in another client's invoice block: changes the client of its order(s).
+    Only before the invoice is made; an invoiced trip keeps its client (cancel the invoice first)."""
+    client = item(db, "locations", data.get("client_id"))
+    ids = data.get("order_ids")
+    if not isinstance(ids, list) or not 0 < len(ids) <= 50:
+        raise ValueError("Choose the trip.")
+    orders = [item(db, "orders", value) for value in ids]
+    for order in orders:
+        if order["invoice_id"]:
+            raise ValueError(f"{order['number']} is already on an invoice. Cancel the invoice to change its client.")
+        if order["status"] != "Completed":
+            raise ValueError(f"{order['number']} is not delivered yet.")
+    for order in orders:
+        db.execute("UPDATE orders SET client_id=? WHERE id=?", (client["id"], order["id"]))
+    names = ", ".join(order["number"] for order in orders)
+    return {"message": f"{names} moved to {client['company'].rstrip('.')}."}
+
+
 def set_client_billing(db, data):
     """A client's invoicing choice: one invoice per loading point (e.g. a client with several sites) or all together."""
     client = item(db, "locations", data.get("client_id"))

@@ -46,10 +46,14 @@ function groupCard(g){const issuer=issuerOf(g.issuer_id),picked=billPicked(g),li
 // The trip as the invoice prints it: the order's data, or what the office changed for the invoice.
 const billOriginal=l=>{const [tractor,trailer]=String(l.vehicles||l.plate||'').split(' / ');return {day:dayOf(l.day),number:l.number,from:l.from,to:l.to,reference:l.reference||'',unload_reference:l.unload_reference||'',tractor:tractor||'',trailer:trailer||''};};
 const billShown=l=>({...billOriginal(l),...(l.edits||{})});
+// The client block a trip is invoiced in: every company already used as a client, the trip's client first selected.
+function billClientField(l){const ids=new Set(state.orders.map(o=>o.client_id).filter(Boolean));if(l.client_id)ids.add(l.client_id);
+  const clients=[...ids].map(id=>getLocation(id)).filter(Boolean).sort((a,b)=>a.company.localeCompare(b.company));
+  return `<label class="inv-edit-f bill-client-f"><span>Client · invoice block</span><select data-bill-client="${esc((l.order_ids||[l.order_id]).join(','))}" data-current="${l.client_id||''}">${l.client_id?'':'<option value="">Choose the client</option>'}${clients.map(c=>`<option value="${c.id}" ${c.id===l.client_id?'selected':''}>${esc(c.company)}${c.city?' · '+esc(c.city):''}</option>`).join('')}</select><small>Changes the client of the order: the trip moves to that client's block.</small></label>`;}
 const BILL_EDIT_FIELDS=[['day','Date','type="date"'],['number','Trip / OC','maxlength="40"'],['from','From','maxlength="200"'],['to','To','maxlength="200"'],['reference','Loading ref.','maxlength="80"'],['unload_reference','Unloading ref.','maxlength="80"'],['tractor','Tractor','maxlength="80"'],['trailer','Trailer','maxlength="80"']];
 function billEditRow(l){const v=billShown(l);
   return `<tr class="bill-edit-row" data-edit-for="${l.order_id}"><td colspan="9"><div class="bill-edit-grid">${BILL_EDIT_FIELDS.map(([k,label,attrs])=>`<label class="inv-edit-f"><span>${label}</span><input data-bill-edit="${k}" value="${esc(v[k]??'')}" ${attrs}></label>`).join('')}</div>
-  <small class="subtitle">Printed on the invoice only: the order keeps its data. ${Object.keys(l.edits||{}).length?`<button type="button" class="link-button" data-bill="edit-reset" data-id="${l.order_id}">Back to the order's data</button>`:''}</small></td></tr>`;}
+  ${billClientField(l)}<small class="subtitle">Printed on the invoice only: the order keeps its data. ${Object.keys(l.edits||{}).length?`<button type="button" class="link-button" data-bill="edit-reset" data-id="${l.order_id}">Back to the order's data</button>`:''}</small></td></tr>`;}
 function billLine(l){const input=(f,value,attrs='')=>`<input data-bill-field="${f}" value="${value==null?'':esc(value)}" ${attrs}>`;
   const v=billShown(l),edited=Object.keys(l.edits||{}).length,veh=[v.tractor,v.trailer].filter(Boolean).join(' / ');
   return `<tr data-line="${l.order_id}" class="${l.missing.length?'missing':''} ${billReady(l)&&billSkip.has(l.order_id)?'unpicked':''}"><td class="bill-pick"><input type="checkbox" data-bill-pick="${l.order_id}" aria-label="Put ${esc(l.number)} on the invoice" ${billReady(l)&&!billSkip.has(l.order_id)?'checked':''} ${billReady(l)?'':'disabled title="Complete the weight or price first"'}></td><td>${formatDay(v.day)}<small class="plate">${esc(veh)}</small></td>
@@ -125,6 +129,9 @@ document.addEventListener('change',async event=>{const input=event.target;if(inp
   if(input.dataset?.billEdit){const row=input.closest('[data-edit-for]'),id=Number(row.dataset.editFor),l=billingData.pending.flatMap(g=>g.lines).find(x=>x.order_id===id);if(!l)return;
     const original=billOriginal(l),edits={};for(const i of row.querySelectorAll('[data-bill-edit]'))if(i.value!==String(original[i.dataset.billEdit]??''))edits[i.dataset.billEdit]=i.value;
     try{await billSave(id,{edits});}catch(error){toast(error.message,true);}return;}
+  if(input.dataset?.billClient!==undefined){const to=getLocation(Number(input.value)),ids=input.dataset.billClient.split(',').map(Number);
+    if(!to||!window.confirm(`Move this trip to ${to.company}? It changes the client of the order and the trip goes to that client's invoice block.`)){input.value=input.dataset.current;return;}
+    try{const result=await api('/api/billing-move-client',{order_ids:ids,client_id:to.id});toast(result.message);await refresh();await loadBilling();}catch(error){input.value=input.dataset.current;toast(error.message,true);}return;}
   if(input.dataset?.billSplit){try{const result=await api('/api/billing-client',{client_id:Number(input.dataset.billSplit),invoice_by_loading:input.checked});toast(result.message);await loadBilling();}catch(error){input.checked=!input.checked;toast(error.message,true);}return;}
   if(!input.dataset?.billField)return;try{await saveBillLine(input.closest('[data-line]'));}catch(error){toast(error.message,true);}});
 document.addEventListener('input',event=>{const input=event.target;if(input.dataset?.billFilter==='q'){billingQuery=input.value;render();const el=$('#bill-q');if(el){el.focus();el.setSelectionRange(el.value.length,el.value.length);}return;}

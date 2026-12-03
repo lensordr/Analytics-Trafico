@@ -109,5 +109,22 @@ class BillingGuardTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT base FROM invoices WHERE id=?", (made["id"],)).fetchone()[0], 260.07)
 
 
+    def test_trip_moves_to_another_client_block_only_before_its_invoice(self):
+        with connect(self.database) as db:
+            other = app.save_master(db, "locations", {"company": "Client Two", "city": "Madrid", "postal_code": "28002",
+                                                      "country": "Spain", "lat": 40.43, "lon": -3.69})
+            db.execute("UPDATE locations SET nif='B456', address='Calle 2' WHERE id=?", (other,))
+            order = self.order(db)
+            billing.move_client(db, {"order_ids": [order], "client_id": other})
+            self.assertEqual(self.line(db, order)["client_id"], other)
+            groups = billing.billing_state(db)["pending"]
+            self.assertEqual([g["client_id"] for g in groups if any(order in l["order_ids"] for l in g["lines"])], [other])
+            with self.assertRaisesRegex(ValueError, "not delivered"):
+                billing.move_client(db, {"order_ids": [self.order(db, day="08", done=1)], "client_id": self.a})
+            billing.create_invoice(db, {"order_ids": [order]})
+            with self.assertRaisesRegex(ValueError, "already on an invoice"):
+                billing.move_client(db, {"order_ids": [order], "client_id": self.a})
+            self.assertEqual(self.line(db, order)["client_id"], other)
+
 if __name__ == "__main__":
     unittest.main()
