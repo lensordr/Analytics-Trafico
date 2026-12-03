@@ -381,3 +381,4 @@ tr.soon .service-bar{color:#f59e0b}tr.overdue .service-bar{color:#d92d20}
 .inv-idx-box{display:flex;align-items:center;gap:6px;min-height:31px}.inv-idx-box input{width:18px;height:18px;cursor:pointer}.inv-idx-box small{color:#1f2a1d;font-weight:600}
 .bill-idx{text-align:center;width:52px}.bill-idx input{width:18px;height:18px;cursor:pointer}.bill-edit-btn{padding:2px 8px;font-size:12px;margin-left:4px}.bill-edit-btn.on{background:#fef0c7;border-color:#f5c26b;color:#93370d}.bill-edit-row td{background:#fafbf8}.bill-edit-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:6px;margin-bottom:4px}
 .tariff-client-filter{min-width:240px}.tariff-client-filter .field{margin:0}
+.modal-back{display:inline-block;margin:-12px 0 16px;font-size:11px}

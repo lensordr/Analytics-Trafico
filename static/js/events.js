@@ -50,7 +50,7 @@ document.addEventListener('click',async event=>{const nav=event.target.closest('
   if(action==='plan-slot'){planSlot(button,event.clientX);return;}
   if(action==='move-order'){button.disabled=true;const result=await api('/api/order-move',{order_id:Number(id),minutes:Number(button.dataset.minutes)});plannerSel=Number(id);await refresh();toast(result.message+(result.warning?' '+result.warning:''),!!result.warning);return;}
   if(action==='plan-truck'){const t=state.trucks.find(x=>x.id===Number(id));openOrder({truck_id:t.id,driver_id:t.driver_id,trailer_id:t.trailer_id,loading_id:t.location_id||'',pickup_at:selectedDay+'T08:00'});return;}
-  if(action==='open-deca'){openDeca(id);return;}
+  if(action==='open-deca'){const fromCard=!!button.closest('#modal');openDeca(id);if(fromCard)modalBack(id);return;}
   if(action==='map-marker'){mapMarkerClick(button.dataset.marker);return;}
   if(action==='map-focus'){focusTruck(id);return;}
   if(action==='map-unselect'){mapSelected=null;mapGroup=null;renderMapSide();drawFleetMap();return;}
@@ -85,7 +85,7 @@ document.addEventListener('click',async event=>{const nav=event.target.closest('
   if(action==='geo-stop'){if(geoRun)geoRun.running=false;return;}
   if(action==='geo-accept'||action==='geo-accept-all'){const list=action==='geo-accept'?[geoRun.review[Number(button.dataset.index)]]:[...geoRun.review];button.disabled=true;for(const r of list){await saveCoordinates(r.p,r.m);geoRun.review.splice(geoRun.review.indexOf(r),1);geoRun.saved++;}await refresh();toast(`${list.length} ${list.length===1?'position':'positions'} saved.`);return;}
   if(action==='waiting-trailer-order'){openOrder({trailer_id:Number(id)});return;}
-  if(action==='open-whatsapp'){await openWhatsapp(id,button.dataset.part||1);return;}
+  if(action==='open-whatsapp'){const fromCard=!!button.closest('#modal');await openWhatsapp(id,button.dataset.part||1);if(fromCard)modalBack(id);return;}
   if(action==='park-trailer'){const box=button.closest('.park-edit'),when=box.querySelector('[data-park-time]')?.value;button.disabled=true;
     try{const result=await api('/api/order-park',{order_id:Number(id),seq:Number(button.dataset.seq),location_id:box.querySelector('[data-search-select^="park_place_"] [data-search-hidden]').value||null,done_at:when||null});await refresh();orderDetail(id);toast(result.message);}
     finally{button.disabled=false;}return;}

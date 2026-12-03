@@ -2,6 +2,11 @@
 
 Kept by the manager. Newest first. Each entry: date · team(s) · task · result · open items.
 
+## 2026-12-03 · manager · Back to the card from WhatsApp / DeCA — committed and pushed (user OK)
+- forms.js modalBack(orderId): adds "← Back to the card" (order-detail action) on #wa-form / #deca-form when opened from
+  the order card (events.js open-whatsapp / open-deca check the button is inside #modal). Planner side panel unchanged.
+  Checked on a live copy (16107: card → WhatsApp → back → DeCA → back); 102 tests OK.
+
 ## 2026-12-03 · manager · iPad: tap on a search-list option chooses it — committed and pushed (user OK)
 - search-select.js: touchend on an option (finger moved ≤ 10 px) chooses it and cancels the click, so the iOS keyboard
   closing no longer moves the form under the tap. Same for the plate suggestions. Mouse unchanged. Checked with
