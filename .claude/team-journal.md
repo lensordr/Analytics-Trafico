@@ -2,6 +2,10 @@
 
 Kept by the manager. Newest first. Each entry: date · team(s) · task · result · open items.
 
+## 2026-12-03 · manager · Tariffs: Duplicate button — committed and pushed (user OK)
+- tariffs.js row button "Duplicate"; events.js duplicate-tariff opens the form as a new tariff with every field copied
+  (price date = today). Same route/stops/basis while active is refused by save_tariff. Checked on a copy.
+
 ## 2026-12-03 · manager · Refresh keeps the page and Billing filters — committed and pushed (user OK)
 - core.js savePage/restorePage (sessionStorage mtPage: view, billingTab, billingMonth, billingQuery); events.js restores
   before the first load and loads billing data when the restored page is Billing. New tab starts clean. Checked on a copy.

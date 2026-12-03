@@ -11,6 +11,7 @@ document.addEventListener('click',async event=>{const nav=event.target.closest('
   if(action==='new-tariff'){openTariff();return;}
   if(action==='clear-tariff-filters'){Object.assign(tariffFilters,{client:'',kind:'',from:'',to:'',q:'',inactive:false});render();return;}
   if(action==='edit-tariff'){openTariff(id);return;}
+  if(action==='duplicate-tariff'){const t=(state.tariffs||[]).find(x=>x.id===Number(id));if(t)openTariff(null,{...t,id:'',price_date:'',copy:true});return;}
   if(action==='delete-tariff'){const t=(state.tariffs||[]).find(x=>x.id===Number(id));if(!t||!window.confirm(`Delete this tariff of ${companyName(t.client_id)}? Orders that used it keep their price.`))return;button.disabled=true;const result=await api('/api/tariff-delete',{id:t.id});await refresh();toast(result.message);return;}
   if(action==='use-client-route'){const t=(state.tariffs||[]).find(x=>x.id===Number(id));if(t&&form)useClientRoute(form,t);return;}
   if(action==='use-tariff'){const t=(state.tariffs||[]).find(x=>x.id===Number(id));if(t)applyTariff(form,t);return;}
