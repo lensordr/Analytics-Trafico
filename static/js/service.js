@@ -78,15 +78,15 @@ function serviceDoneModal(id){const t=state.trucks.find(x=>x.id===Number(id));if
   <p class="subtitle">${L(`The next change will be at this km + ${thousands(t.service_every_km||60000)} km.`,`Următorul schimb va fi la acești km + ${thousands(t.service_every_km||60000)} km.`)}</p><div class="form-actions"><button type="button" class="btn" data-action="close">${L('Cancel','Renunță')}</button><button class="btn primary" type="submit">${L('Save','Salvează')}</button></div></form>`,L('MAINTENANCE','MENTENANȚĂ'));}
 async function saveServiceDone(form){const data=formObject(form);const result=await api('/api/truck-service',{id:Number(form.dataset.id),km:data.km,day:data.day,lang:L('en','ro')});$('#modal').close();await refresh();toast(result.message);}
 // The workshop account: only ITV and Maintenance in the menu, in Romanian.
-const SERVICE_VIEWS=['maintenance','itv'];
+const SERVICE_VIEWS=['maintenance','workshop','itv'];
 function applyRole(){const service=isService();document.body.classList.toggle('role-service',service);
   for(const el of document.querySelectorAll('.nav[data-view]'))el.hidden=service&&!SERVICE_VIEWS.includes(el.dataset.view);
   for(const el of document.querySelectorAll('.sidebar .nav-label'))el.hidden=service;
   if(!service)return;
   if(!SERVICE_VIEWS.includes(view))view='maintenance';
-  document.documentElement.lang='ro';names.maintenance='Mentenanță';names.itv='ITV';
+  document.documentElement.lang='ro';names.maintenance='Mentenanță';names.workshop='Lucrări atelier';names.itv='ITV';
   const label=(v,text)=>{const el=$(`.nav[data-view="${v}"]`);const node=el&&[...el.childNodes].find(n=>n.nodeType===3&&n.textContent.trim());if(node)node.textContent=' '+text+' ';};
-  label('maintenance','Mentenanță');label('itv','ITV');
+  label('maintenance','Mentenanță');label('workshop','Lucrări atelier');label('itv','ITV');
   const logout=$('#logout');if(logout)logout.innerHTML='<span>⎋</span> Ieșire'+(state.user?' · '+esc(state.user):'');
   const crumb=$('.breadcrumb');if(crumb)crumb.textContent='Service';
   $('#today-label').textContent=new Date(state.now).toLocaleDateString('ro-RO',{weekday:'long',day:'numeric',month:'long',timeZone:'Europe/Madrid'});

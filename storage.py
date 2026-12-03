@@ -565,6 +565,23 @@ def initialize(target):
             phone TEXT NOT NULL DEFAULT '', contact_name TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '',
             postal_code TEXT NOT NULL DEFAULT '', city TEXT NOT NULL DEFAULT '', province TEXT NOT NULL DEFAULT '',
             country TEXT NOT NULL DEFAULT '', iban TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '')""")
+        # Workshop: the mechanics and the hours they work on each tractor or trailer (see workshop.py). A job charged
+        # to an autónomo is taken off that driver's pay; the closed pay record keeps a copy (pay_settlements.workshop).
+        db.execute("""CREATE TABLE IF NOT EXISTS workshop_mechanics (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE COLLATE NOCASE, active INTEGER NOT NULL DEFAULT 1)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS workshop_jobs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, vehicle_kind TEXT NOT NULL,
+            truck_id INTEGER REFERENCES trucks(id), trailer_id INTEGER REFERENCES trailers(id), plate TEXT NOT NULL,
+            mechanic_id INTEGER NOT NULL REFERENCES workshop_mechanics(id), hours REAL NOT NULL, work TEXT NOT NULL,
+            charge TEXT NOT NULL DEFAULT '', driver_id INTEGER REFERENCES drivers(id), rate REAL, amount REAL, pay_month TEXT,
+            settlement_id INTEGER REFERENCES pay_settlements(id), reviewed_at TEXT, reviewed_by TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL, created_by TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL,
+            updated_by TEXT NOT NULL DEFAULT '')""")
+        db.execute("CREATE INDEX IF NOT EXISTS workshop_jobs_pay ON workshop_jobs(pay_month, driver_id)")
+        settlement_columns = {row["name"].lower() for row in db.execute("PRAGMA table_info(pay_settlements)")}
+        for column, kind in (("workshop", "TEXT NOT NULL DEFAULT '[]'"), ("workshop_total", "REAL NOT NULL DEFAULT 0")):
+            if column not in settlement_columns:
+                db.execute(f"ALTER TABLE pay_settlements ADD COLUMN {column} {kind}")
         order_columns = {row["name"].lower() for row in db.execute("PRAGMA table_info(orders)")}
         for column, kind in (("bill_weight_kg", "REAL"), ("bill_km", "REAL"), ("bill_material", "TEXT"),
                              ("bill_rate", "REAL"), ("bill_amount", "REAL"), ("invoice_id", "INTEGER REFERENCES invoices(id)"),

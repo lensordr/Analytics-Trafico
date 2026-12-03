@@ -2,6 +2,17 @@
 
 Kept by the manager. Newest first. Each entry: date · team(s) · task · result · open items.
 
+## 2026-12-03 · manager · Workshop jobs (service account) + charge to autónomos in Pay — committed and pushed (user OK)
+- workshop.py: tables workshop_mechanics, workshop_jobs; settings key workshop_rate. The service account writes jobs
+  (day, tractor/trailer, mechanic, hours in quarter hours, work), never sees who pays or amounts, cannot change a job
+  once the office confirmed it. Office: To confirm (our cost / charge an autónomo: hours × rate snapshotted, pay month),
+  All jobs (hours per mechanic), Mechanics & rate. Only autónomos can be charged; closed pay months refuse charges.
+- pay.py: confirmed charges of the month taken off the driver's pay ("workshop −X"); close_month stores them in the
+  record (pay_settlements.workshop JSON + workshop_total) and locks the jobs; cancel frees them. A month with only
+  workshop charges (no trips) shows the charge without the fixed amount and cannot be closed.
+- Checked on a live copy with both accounts (live update, badge, Pay totals, lock). tests/test_workshop.py (4); 102 tests OK.
+- User sets the rate (35 €/h) and mechanics (Nucu, Iuri, Manuel) himself in Workshop › Mechanics & rate.
+
 ## 2026-12-03 · manager · Carriers tab — committed and pushed (user OK)
 - New carriers table (name = drivers.carrier text, kind, legal_name, nif, email, phone, contact, address, iban, notes);
   carriers.py save/delete, /api/carriers, /api/carrier-delete, state.carriers. Drivers/orders/billing/DeCA/pay untouched.

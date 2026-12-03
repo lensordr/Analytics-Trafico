@@ -8,11 +8,14 @@ A trip counts for the driver of each tractor part (a trailer parked for another 
 that runs over the month end is split between the months: by default by its days in each month; the office can choose
 another % for this month and the rest stays pending for the next one. Closing a driver's month records which % of each
 trip was paid in it, so nothing is counted twice; cancelling the record makes those trips pending again.
+Workshop jobs the office charged to an autónomo (workshop.py) are taken off that driver's pay of their pay month;
+closing the month records them (and locks them), cancelling the record frees them again.
 """
 import json
 from datetime import datetime
 
 import billing
+import workshop
 from common import item, text
 from orders import tractor_segments
 from planner import UTC, ZONE, number, parse_time, stamp
@@ -145,17 +148,30 @@ def month_state(db, data):
         group = drivers.setdefault(part["driver_id"], {"driver_id": part["driver_id"], "name": names.get(part["driver_id"], "?"),
                                                        **all_profiles.get(part["driver_id"], {}), "lines": []})
         group["lines"].append(line)
+    # Workshop jobs charged to the driver in this month (a driver with only workshop jobs gets a card too).
+    for driver_id, jobs in workshop.pay_jobs(db, month).items():
+        if driver_id in closed_for:
+            continue  # cannot happen (refused when confirming); never take anything off a closed month
+        group = drivers.setdefault(driver_id, {"driver_id": driver_id, "name": names.get(driver_id, "?"),
+                                               **all_profiles.get(driver_id, {}), "lines": []})
+        group["workshop"] = jobs
     for group in drivers.values():
         group["lines"].sort(key=lambda l: l["start"])
+        group.setdefault("workshop", [])
+        group["workshop_total"] = round(sum(job["amount"] for job in group["workshop"]), 2)
         group["counted"] = round(sum(l["counted"] or 0 for l in group["lines"]), 2)
         group["missing"] = [l["number"] for l in group["lines"] if l["amount"] is None and l["pct"] > 0]
         group["estimated"] = [l["number"] for l in group["lines"] if l["estimated"] and l["pct"] > 0]
-        group["pay"], group["deducted"] = pay_amount(group["pay_type"], group["pct"], group["monthly_fixed"], group["counted"])
+        # Only workshop jobs, no trip: nothing else is counted or deducted (no monthly fixed amount).
+        group["pay"], group["deducted"] = (pay_amount(group["pay_type"], group["pct"], group["monthly_fixed"], group["counted"])
+                                          if group["lines"] else (0.0, 0.0))
+        group["pay"] = round(group["pay"] - group["workshop_total"], 2)
     settlements = [dict(row) for row in db.execute(
         "SELECT id, driver_id, month, pay_type, pct, monthly_fixed, counted, deducted, pay, status, closed_at, closed_by, "
-        "cancelled_at, cancelled_by, lines FROM pay_settlements WHERE month=? ORDER BY id DESC", (month,))]
+        "cancelled_at, cancelled_by, lines, workshop, workshop_total FROM pay_settlements WHERE month=? ORDER BY id DESC", (month,))]
     for s in settlements:
         s["name"], s["lines"] = names.get(s["driver_id"], "?"), json.loads(s["lines"])
+        s["workshop"] = json.loads(s["workshop"] or "[]")
     return {"month": month, "types": {k: v[0] for k, v in PAY_TYPES.items()},
             "drivers": sorted(drivers.values(), key=lambda g: g["name"].casefold()), "settlements": settlements}
 
@@ -193,6 +209,10 @@ def close_month(db, data, user=""):
     group = next((g for g in state["drivers"] if g["driver_id"] == driver["id"]), None)
     if group is None:
         raise ValueError(f"{driver['name']} has nothing pending in this month (or it is already closed).")
+    if not group["lines"]:
+        # Closing would also close the month for trips that may still come: the charge waits for a month with trips.
+        raise ValueError(f"{driver['name']} has no trip in {state['month']}: move the workshop charge to a month with "
+                         "trips (Workshop › Change who pays).")
     if group["missing"]:
         raise ValueError(f"Enter the price of {', '.join(group['missing'])} in Billing first.")
     if group["estimated"]:
@@ -200,12 +220,16 @@ def close_month(db, data, user=""):
     lines = [line for line in group["lines"] if line["pct"] > 0]
     printed = [{k: line[k] for k in ("number", "plate", "from", "to", "start", "end", "km", "amount", "pct", "counted")}
                for line in lines]
+    jobs = [{k: job[k] for k in ("id", "day", "plate", "hours", "rate", "amount", "work")} for job in group["workshop"]]
     cursor = db.execute(
         "INSERT INTO pay_settlements (driver_id, month, pay_type, pct, monthly_fixed, counted, deducted, pay, lines, status, "
-        "closed_at, closed_by) VALUES (?,?,?,?,?,?,?,?,?,'Closed',?,?)",
+        "closed_at, closed_by, workshop, workshop_total) VALUES (?,?,?,?,?,?,?,?,?,'Closed',?,?,?,?)",
         (driver["id"], state["month"], group["pay_type"], group["pct"], group["monthly_fixed"], group["counted"],
-         group["deducted"], group["pay"], json.dumps(printed), stamp(datetime.now(UTC)), user))
+         group["deducted"], group["pay"], json.dumps(printed), stamp(datetime.now(UTC)), user, json.dumps(jobs),
+         group["workshop_total"]))
     settlement = cursor.lastrowid
+    for job in jobs:  # locked: in this closed record
+        db.execute("UPDATE workshop_jobs SET settlement_id=? WHERE id=? AND settlement_id IS NULL", (settlement, job["id"]))
     for line in group["lines"]:
         db.execute("DELETE FROM pay_allocations WHERE order_id=? AND first_seq=? AND month=? AND settlement_id IS NULL",
                    (line["order_id"], line["first"], state["month"]))
@@ -213,7 +237,8 @@ def close_month(db, data, user=""):
             db.execute("INSERT INTO pay_allocations (order_id, first_seq, month, pct, settlement_id) VALUES (?,?,?,?,?)",
                        (line["order_id"], line["first"], state["month"], line["pct"], settlement))
     return {"id": settlement, "message": f"{driver['name']} · {state['month']}: {group['pay']:.2f} € recorded "
-                                         f"({len(lines)} trip{'s' if len(lines) != 1 else ''})."}
+                                         f"({len(lines)} trip{'s' if len(lines) != 1 else ''}"
+                                         f"{f', {len(jobs)} workshop job' + ('s' if len(jobs) != 1 else '') if jobs else ''})."}
 
 
 def cancel_settlement(db, data, user=""):
@@ -227,4 +252,5 @@ def cancel_settlement(db, data, user=""):
     db.execute("UPDATE pay_settlements SET status='Cancelled', cancelled_at=?, cancelled_by=? WHERE id=?",
                (stamp(datetime.now(UTC)), user, row["id"]))
     db.execute("UPDATE pay_allocations SET settlement_id=NULL WHERE settlement_id=?", (row["id"],))
-    return {"message": "Record cancelled: its trips are pending again."}
+    db.execute("UPDATE workshop_jobs SET settlement_id=NULL WHERE settlement_id=?", (row["id"],))
+    return {"message": "Record cancelled: its trips and workshop jobs are pending again."}

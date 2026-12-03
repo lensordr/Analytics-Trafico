@@ -33,6 +33,7 @@ from market import import_witruck, key_clients, usual_trucks
 from driverlinks import driver_deca, driver_link, driver_order, eta_reports, link_opens, mark_opened, report_delay
 from itv import delete_itv, import_itv, save_itv
 from carriers import carrier_rows, delete_carrier, save_carrier
+import workshop
 from masters import archive_master, restore_master, save_km_list, save_master, service_done, set_truck_order
 from materials import delete_material, save_material
 from tariffs import delete_tariff, save_tariff
@@ -53,7 +54,7 @@ READ_ONLY_POSTS = {"/login", "/api/preview", "/api/clock", "/oauth/register", "/
 # What the workshop account may save: the km of the oil changes and the month-end km, nothing else.
 # Installable app (PWA): the manifest, its icons and the service worker load before signing in.
 PWA_FILES = ("/manifest.webmanifest", "/sw.js", "/icon-180.png", "/icon-192.png", "/icon-512.png")
-SERVICE_POSTS = {"/api/truck-km", "/api/truck-service"}
+SERVICE_POSTS = {"/api/truck-km", "/api/truck-service", "/api/workshop-job", "/api/workshop-job-delete"}
 # What the workshop account (SERVICE_USERS) sees of each tractor: the plate and its maintenance, nothing else.
 SERVICE_TRUCK_FIELDS = ("id", "plate", "operation", "active", "archived_at", "driver_id", "own_fleet", "last_service_km", "service_every_km",
                         "service_due_km", "odometer_km", "odometer_on", "prev_odometer_km", "prev_odometer_on")
@@ -285,6 +286,7 @@ class Handler(BaseHTTPRequestHandler):
             state["materials"] = rows(db,"materials")
             state["tariffs"] = rows(db,"tariffs")
             state["carriers"] = carrier_rows(db)
+            state["workshop"] = workshop.workshop_state(db, office=True)
             state["settings"] = deca.settings(db)
             state["link_opens"] = link_opens(db)
             state["eta_reports"] = eta_reports(db)
@@ -304,7 +306,8 @@ class Handler(BaseHTTPRequestHandler):
             trucks = [{key: t[key] for key in SERVICE_TRUCK_FIELDS} | {"driver_name": drivers.get(t["driver_id"], "")}
                       for t in rows(db, "trucks") if not t["archived_at"] and t["own_fleet"]]
             itv = rows(db, "itv_vehicles")
-        return {"role": "service", "trucks": trucks, "itv": itv, "drivers": [], "trailers": [], "locations": [], "orders": [],
+            jobs = workshop.workshop_state(db, office=False)
+        return {"role": "service", "trucks": trucks, "itv": itv, "workshop": jobs, "drivers": [], "trailers": [], "locations": [], "orders": [],
                 "materials": [], "tariffs": [], "settings": {}, "link_opens": {}, "eta_reports": [], "load_requests": [], "stop_photos": [],
                 "auto_backup": {"enabled": False, "latest": None, "count": 0}}
 
@@ -551,7 +554,7 @@ class Handler(BaseHTTPRequestHandler):
             # reload the data right after someone saves something (then /api/state answers 304 when nothing moved).
             return self.send_body(200, {"n": CHANGES["n"], "boot": BOOT_ID}, headers={"Cache-Control": "no-store"})
         if self.service_user() and path.startswith(("/api/", "/tiles/")) and path != "/api/state":
-            return self.send_body(403, {"error": "This account can only see ITV and maintenance."})
+            return self.send_body(403, {"error": "This account can only see ITV, maintenance and the workshop jobs."})
         tile = re.fullmatch(r"/tiles/(\d{1,2})/(\d{1,7})/(\d{1,7})\.png", path)
         if tile:
             try:
@@ -658,7 +661,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_host() or not secrets.compare_digest(self.headers.get("X-CSRF-Token",""),TOKEN):
             return self.send_body(403,{"error":"Please reload the app and try again."})
         if self.service_user() and urlsplit(self.path).path not in SERVICE_POSTS:
-            return self.send_body(403,{"error":"This account can only see ITV and enter the maintenance km."})
+            return self.send_body(403,{"error":"This account can only see ITV, the maintenance km and the workshop jobs."})
         try:
             length = int(self.headers.get("Content-Length","0"))
             limit = 3_000_000 if urlsplit(self.path).path in ("/api/itv-import", "/api/witruck-import") else 100000
@@ -762,6 +765,16 @@ class Handler(BaseHTTPRequestHandler):
                     result = {"matches":routing.geocode(text(data,"query",True,600))}
                 elif path == "/api/upcoming":
                     result = weekly_availability(db,data)
+                elif path == "/api/workshop-job":
+                    result = workshop.save_job(db,data,self.auth.user(self.headers.get("Cookie")) or "",office=not self.service_user())
+                elif path == "/api/workshop-job-delete":
+                    result = workshop.delete_job(db,data,office=not self.service_user())
+                elif path == "/api/workshop-review":
+                    result = workshop.review_job(db,data,self.auth.user(self.headers.get("Cookie")) or "")
+                elif path == "/api/workshop-mechanic":
+                    result = workshop.save_mechanic(db,data)
+                elif path == "/api/workshop-rate":
+                    result = workshop.save_rate(db,data)
                 elif path == "/api/truck-service":
                     result = service_done(db,data)
                 elif path == "/api/usual-trucks":
