@@ -2,6 +2,12 @@
 
 Kept by the manager. Newest first. Each entry: date · team(s) · task · result · open items.
 
+## 2026-12-03 · manager · Carriers tab — committed and pushed (user OK)
+- New carriers table (name = drivers.carrier text, kind, legal_name, nif, email, phone, contact, address, iban, notes);
+  carriers.py save/delete, /api/carriers, /api/carrier-delete, state.carriers. Drivers/orders/billing/DeCA/pay untouched.
+- static/js/carriers.js: cards per carrier with active drivers + tractors + company data, search, inactive ones folded.
+- Company data of 9 carriers read from Witruck (read only); Cozba not in Witruck. tests/test_carriers.py (2). 98 tests OK.
+
 ## 2026-12-03 · manager · Upcoming planning removed; parked trailers take-on + filters — committed and pushed (user OK)
 - Upcoming tab and page code removed (nav, view, events); shared helpers kept in upcoming.js (weekStart, dispatch clock,
   waitingTrailers, finalTrailerId). Backend /api/upcoming + upcoming.py left in place (unused by UI, tests kept).

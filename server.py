@@ -32,6 +32,7 @@ from names import apply_name_fixes, name_fixes
 from market import import_witruck, key_clients, usual_trucks
 from driverlinks import driver_deca, driver_link, driver_order, eta_reports, link_opens, mark_opened, report_delay
 from itv import delete_itv, import_itv, save_itv
+from carriers import carrier_rows, delete_carrier, save_carrier
 from masters import archive_master, restore_master, save_km_list, save_master, service_done, set_truck_order
 from materials import delete_material, save_material
 from tariffs import delete_tariff, save_tariff
@@ -283,6 +284,7 @@ class Handler(BaseHTTPRequestHandler):
             state["itv"] = rows(db,"itv_vehicles")
             state["materials"] = rows(db,"materials")
             state["tariffs"] = rows(db,"tariffs")
+            state["carriers"] = carrier_rows(db)
             state["settings"] = deca.settings(db)
             state["link_opens"] = link_opens(db)
             state["eta_reports"] = eta_reports(db)
@@ -778,6 +780,10 @@ class Handler(BaseHTTPRequestHandler):
                     result = driver_link(db,data)
                 elif path == "/api/materials":
                     result = {"id":save_material(db,data)}
+                elif path == "/api/carriers":
+                    result = {"id":save_carrier(db,data)}
+                elif path == "/api/carrier-delete":
+                    result = delete_carrier(db,data)
                 elif path == "/api/tariffs":
                     result = {"id":save_tariff(db,data)}
                 elif path == "/api/tariff-delete":

@@ -558,6 +558,13 @@ def initialize(target):
             id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER NOT NULL REFERENCES orders(id), first_seq INTEGER NOT NULL,
             month TEXT NOT NULL, pct REAL NOT NULL, settlement_id INTEGER REFERENCES pay_settlements(id))""")
         db.execute("CREATE INDEX IF NOT EXISTS pay_allocations_trip ON pay_allocations(order_id, first_seq)")
+        # Company data of the carriers (autónomos, transport companies): keyed by the name written on the drivers.
+        db.execute("""CREATE TABLE IF NOT EXISTS carriers (
+            id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, kind TEXT NOT NULL DEFAULT '',
+            legal_name TEXT NOT NULL DEFAULT '', nif TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '',
+            phone TEXT NOT NULL DEFAULT '', contact_name TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '',
+            postal_code TEXT NOT NULL DEFAULT '', city TEXT NOT NULL DEFAULT '', province TEXT NOT NULL DEFAULT '',
+            country TEXT NOT NULL DEFAULT '', iban TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '')""")
         order_columns = {row["name"].lower() for row in db.execute("PRAGMA table_info(orders)")}
         for column, kind in (("bill_weight_kg", "REAL"), ("bill_km", "REAL"), ("bill_material", "TEXT"),
                              ("bill_rate", "REAL"), ("bill_amount", "REAL"), ("invoice_id", "INTEGER REFERENCES invoices(id)"),
