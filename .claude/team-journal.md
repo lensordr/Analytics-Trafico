@@ -2,6 +2,11 @@
 
 Kept by the manager. Newest first. Each entry: date · team(s) · task · result · open items.
 
+## 2026-12-03 · manager · iPad: tap on a search-list option chooses it — committed and pushed (user OK)
+- search-select.js: touchend on an option (finger moved ≤ 10 px) chooses it and cancels the click, so the iOS keyboard
+  closing no longer moves the form under the tap. Same for the plate suggestions. Mouse unchanged. Checked with
+  simulated touch on a copy (tap chooses, scroll does not, mouse click works); 102 tests OK.
+
 ## 2026-12-03 · manager · Workshop jobs (service account) + charge to autónomos in Pay — committed and pushed (user OK)
 - workshop.py: tables workshop_mechanics, workshop_jobs; settings key workshop_rate. The service account writes jobs
   (day, tractor/trailer, mechanic, hours in quarter hours, work), never sees who pays or amounts, cannot change a job

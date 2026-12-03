@@ -159,6 +159,20 @@ document.addEventListener('keydown',event=>{
 document.addEventListener('focusin',event=>{
   for(const wrapper of document.querySelectorAll('[data-search-select]'))if(!wrapper.contains(event.target))searchSelectOpen(wrapper,false);
 });
+// Touch screens (iPad): choose the option on the tap itself. Waiting for the click lets the keyboard close first,
+// the form moves up and the tap no longer lands on the option. A finger that moves is scrolling the list: ignored.
+let searchTouch=null;
+document.addEventListener('touchstart',event=>{const touch=event.touches[0];searchTouch=event.touches.length===1?{x:touch.clientX,y:touch.clientY,target:event.target}:null;},{passive:true});
+document.addEventListener('touchend',event=>{
+  const start=searchTouch;searchTouch=null;
+  if(!start||!event.changedTouches.length)return;
+  const touch=event.changedTouches[0];
+  if(Math.abs(touch.clientX-start.x)>10||Math.abs(touch.clientY-start.y)>10)return;
+  const option=start.target.closest?.('.search-select-option');if(!option)return;
+  if(option.dataset.suggestValue!==undefined){event.preventDefault();suggestPick(option.dataset.suggestValue);return;}
+  const wrapper=option.closest('[data-search-select]');
+  if(wrapper){event.preventDefault();searchSelectChoose(wrapper,option);}
+},{passive:false});
 
 
 /* Free-text inputs with suggestions: <input data-suggest="plates">.
