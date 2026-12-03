@@ -212,4 +212,5 @@ setInterval(()=>liveUpdate(true),60000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)liveUpdate();});
 // Installable app: opens from the home screen in its own window (the worker caches nothing).
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
-refresh().catch(error=>{$('#main').innerHTML=empty('Could not connect to the local server',esc(error.message));toast(error.message,true);});
+restorePage();
+refresh().then(()=>{if(view==='billing')loadBilling();}).catch(error=>{$('#main').innerHTML=empty('Could not connect to the local server',esc(error.message));toast(error.message,true);});

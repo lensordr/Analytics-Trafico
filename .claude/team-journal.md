@@ -2,6 +2,10 @@
 
 Kept by the manager. Newest first. Each entry: date · team(s) · task · result · open items.
 
+## 2026-12-03 · manager · Refresh keeps the page and Billing filters — committed and pushed (user OK)
+- core.js savePage/restorePage (sessionStorage mtPage: view, billingTab, billingMonth, billingQuery); events.js restores
+  before the first load and loads billing data when the restored page is Billing. New tab starts clean. Checked on a copy.
+
 ## 2026-12-02 · manager · Small UI asks — committed and pushed (user OK)
 - WhatsApp driver message drops the automatic "Next load after <number>" note; new next-load orders no longer get it.
 - Clients: Key clients block is a <details>, folded by default (state kept across redraws).
