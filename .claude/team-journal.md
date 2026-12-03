@@ -2,6 +2,16 @@
 
 Kept by the manager. Newest first. Each entry: date · team(s) · task · result · open items.
 
+## 2026-12-03 · manager · Drivers pay: filters, route tariff price, Excel per autónomo firm — committed and pushed (user OK)
+- pay.js filters: driver search, firm (drivers.carrier), pay type; card shows the firm. Row of Excel buttons per firm
+  with trips in the month, MalcomTrans and Cozba excluded.
+- pay._parts: an order with no price at all (no rate, price_eur, bill_amount) takes the newest active tariff of its route
+  (client, loading, unloading); marked from_tariff. Order prices always win.
+- pay.export_xlsx + GET /api/pay.xlsx?month&carrier: Spanish sheet per firm (open groups + closed records), totals
+  (−%, −fixed trailer, −workshop, Total a facturar), registrations without nicknames. xlsx.write_workbook (stdlib).
+- tests/test_pay_export.py (2); 105 tests OK. Checked on a live copy (GROUPTRANS Nov 14,250.92 €).
+- Open (user): carrier spellings "Lusax" vs "LUSAX STAR, S.L" give two Excel files; SDP vs FSDP still to check.
+
 ## 2026-12-03 · manager · OC search (planning, analytics) + move a trip to another client block — committed and pushed (user OK)
 - OC = orders.load_order, else the order number (same as billing.load_order_of). planner.js "Find an OC…": matches with
   loading day; click → that day, trip selected (or the card if not on the timeline). analytics.js "OC / order no." filter

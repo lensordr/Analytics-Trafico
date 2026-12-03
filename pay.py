@@ -10,12 +10,15 @@ another % for this month and the rest stays pending for the next one. Closing a 
 trip was paid in it, so nothing is counted twice; cancelling the record makes those trips pending again.
 Workshop jobs the office charged to an autónomo (workshop.py) are taken off that driver's pay of their pay month;
 closing the month records them (and locks them), cancelling the record frees them again.
+A trip without any price on its order takes the price of its route in Tariffs (client, loading, unloading).
+Each autónomo firm (the carrier written on its drivers) gets an Excel of the month to invoice us (export_xlsx).
 """
 import json
 from datetime import datetime
 
 import billing
 import workshop
+import xlsx
 from common import item, text
 from orders import tractor_segments
 from planner import UTC, ZONE, number, parse_time, stamp
@@ -84,8 +87,13 @@ def _parts(db, month_end):
     for row in db.execute("SELECT * FROM order_stops ORDER BY order_id, seq"):
         stops.setdefault(row["order_id"], []).append({key.lower(): row[key] for key in row.keys()})
     orders = {row["id"]: {key.lower(): row[key] for key in row.keys()} for row in db.execute(
-        "SELECT id, number, truck_id, driver_id, pickup_at, available_at, delivered_at, status FROM orders "
+        "SELECT id, number, load_order, truck_id, driver_id, pickup_at, available_at, delivered_at, status FROM orders "
         "WHERE status!='Cancelled'")}
+    # The route prices in Tariffs, for trips whose order has no price at all: the newest active one per route.
+    tariffs = {}
+    for row in db.execute("SELECT client_id, from_id, to_id, basis, rate FROM tariffs WHERE active=1 AND rate>0 "
+                          "ORDER BY price_date, id"):
+        tariffs[(row["client_id"], row["from_id"], row["to_id"])] = (row["basis"], row["rate"])
     result = []
     for order_id, order in orders.items():
         if parse_time(order["pickup_at"]) >= month_end:
@@ -99,15 +107,25 @@ def _parts(db, month_end):
                 continue
             share = km / total_km if len(parts) > 1 and total_km else 1 / len(parts)
             amount = line["amount"] * share if line and line["amount"] is not None else None
+            basis, rate, from_tariff = (line["basis"], line["rate"], False) if line else ("", None, False)
+            if amount is None and line and not rate and not line["price_eur"] and not line["amount_manual"]:
+                route = tariffs.get((line["client_id"], line["loading_id"], line["unloading_id"]))
+                if route and route[0] in ("trip", "loading_t", "unloading_t"):
+                    basis, rate, from_tariff = route[0], route[1], True
+                    if basis == "trip":
+                        amount = rate * share
+                    elif line["weight_kg"]:
+                        amount = line["weight_kg"] / 1000 * rate * share
             # A price per tonne without the weight yet: an estimate on the minimum billed weight (24 t).
             estimated = False
-            if amount is None and line and line["rate"] is not None and line["basis"] in ("loading_t", "unloading_t"):
-                amount, estimated = MIN_BILLED_KG / 1000 * line["rate"] * share, True
+            if amount is None and rate is not None and basis in ("loading_t", "unloading_t"):
+                amount, estimated = MIN_BILLED_KG / 1000 * rate * share, True
             result.append({"order_id": order_id, "number": order["number"], "first": first, "driver_id": driver_id,
                            "truck_id": truck_id, "start": start, "end": end, "status": order["status"],
                            "from": line["from"] if line else "", "to": line["to"] if line else "", "km": round(km, 1),
                            "share": round(share, 4), "amount": round(amount, 2) if amount is not None else None,
-                           "estimated": estimated, "basis": line["basis"] if line else "",
+                           "estimated": estimated, "basis": basis, "from_tariff": from_tariff,
+                           "oc": billing.load_order_of(order),
                            "weight_kg": line["weight_kg"] if line else None, "invoiced": bool(line and line["invoice_id"])})
     return result
 
@@ -122,6 +140,7 @@ def month_state(db, data):
         allocations.setdefault((row["order_id"], row["first_seq"]), []).append(dict(row))
     all_profiles = profiles(db)
     names = {row["id"]: row["name"] for row in db.execute("SELECT id, name FROM drivers")}
+    firms = {row["id"]: (row["carrier"] or "").strip() for row in db.execute("SELECT id, carrier FROM drivers")}
     plates = {row["id"]: row["plate"] for row in db.execute("SELECT id, plate FROM trucks")}
     closed_for = {row["driver_id"] for row in db.execute(
         "SELECT driver_id FROM pay_settlements WHERE month=? AND status='Closed'", (month,))}
@@ -141,11 +160,12 @@ def month_state(db, data):
             continue
         pct = draft["pct"] if draft else default
         line = {**{k: part[k] for k in ("order_id", "number", "first", "from", "to", "km", "share", "amount", "status",
-                                        "estimated", "basis", "weight_kg", "invoiced")},
+                                        "estimated", "basis", "weight_kg", "invoiced", "oc", "from_tariff")},
                 "plate": plates.get(part["truck_id"], ""), "start": stamp(part["start"]), "end": stamp(part["end"]),
                 "paid_pct": paid, "pending_pct": pending, "default_pct": default, "pct": pct, "chosen": bool(draft),
                 "counted": round(part["amount"] * pct / 100, 2) if part["amount"] is not None else None}
         group = drivers.setdefault(part["driver_id"], {"driver_id": part["driver_id"], "name": names.get(part["driver_id"], "?"),
+                                                       "carrier": firms.get(part["driver_id"], ""),
                                                        **all_profiles.get(part["driver_id"], {}), "lines": []})
         group["lines"].append(line)
     # Workshop jobs charged to the driver in this month (a driver with only workshop jobs gets a card too).
@@ -153,6 +173,7 @@ def month_state(db, data):
         if driver_id in closed_for:
             continue  # cannot happen (refused when confirming); never take anything off a closed month
         group = drivers.setdefault(driver_id, {"driver_id": driver_id, "name": names.get(driver_id, "?"),
+                                               "carrier": firms.get(driver_id, ""),
                                                **all_profiles.get(driver_id, {}), "lines": []})
         group["workshop"] = jobs
     for group in drivers.values():
@@ -170,7 +191,7 @@ def month_state(db, data):
         "SELECT id, driver_id, month, pay_type, pct, monthly_fixed, counted, deducted, pay, status, closed_at, closed_by, "
         "cancelled_at, cancelled_by, lines, workshop, workshop_total FROM pay_settlements WHERE month=? ORDER BY id DESC", (month,))]
     for s in settlements:
-        s["name"], s["lines"] = names.get(s["driver_id"], "?"), json.loads(s["lines"])
+        s["name"], s["lines"], s["carrier"] = names.get(s["driver_id"], "?"), json.loads(s["lines"]), firms.get(s["driver_id"], "")
         s["workshop"] = json.loads(s["workshop"] or "[]")
     return {"month": month, "types": {k: v[0] for k, v in PAY_TYPES.items()},
             "drivers": sorted(drivers.values(), key=lambda g: g["name"].casefold()), "settlements": settlements}
@@ -218,7 +239,7 @@ def close_month(db, data, user=""):
     if group["estimated"]:
         raise ValueError(f"Enter the weight of {', '.join(group['estimated'])} in Billing first (now estimated at 24 t).")
     lines = [line for line in group["lines"] if line["pct"] > 0]
-    printed = [{k: line[k] for k in ("number", "plate", "from", "to", "start", "end", "km", "amount", "pct", "counted")}
+    printed = [{k: line[k] for k in ("number", "oc", "plate", "from", "to", "start", "end", "km", "amount", "pct", "counted")}
                for line in lines]
     jobs = [{k: job[k] for k in ("id", "day", "plate", "hours", "rate", "amount", "work")} for job in group["workshop"]]
     cursor = db.execute(
@@ -254,3 +275,74 @@ def cancel_settlement(db, data, user=""):
     db.execute("UPDATE pay_allocations SET settlement_id=NULL WHERE settlement_id=?", (row["id"],))
     db.execute("UPDATE workshop_jobs SET settlement_id=NULL WHERE settlement_id=?", (row["id"],))
     return {"message": "Record cancelled: its trips and workshop jobs are pending again."}
+
+
+# ---------------------------------------------------------------- Excel for an autónomo firm (to invoice us)
+MONTHS_ES = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre",
+             "noviembre", "diciembre")
+
+
+def _es_day(value):
+    return parse_time(value).astimezone(ZONE).strftime("%d/%m/%Y") if value else ""
+
+
+def export_xlsx(db, data):
+    """(filename, bytes): the month of every driver of a firm (open and closed), in Spanish, with the total to invoice."""
+    month = str(data.get("month") or "")[:7]
+    _month_bounds(month)
+    firm = " ".join(str(data.get("carrier") or "").split())
+    if not firm:
+        raise ValueError("Choose the firm.")
+    same = lambda value: " ".join(str(value or "").split()).casefold() == firm.casefold()
+    state = month_state(db, {"month": month})
+    open_groups = [g for g in state["drivers"] if same(g.get("carrier"))]
+    closed = [s for s in state["settlements"] if s["status"] == "Closed" and same(s.get("carrier"))]
+    if not open_groups and not closed:
+        raise ValueError(f"{firm} has no trips in {month}.")
+    firm = (open_groups or closed)[0]["carrier"] or firm  # as written on the drivers
+    company = db.execute("SELECT * FROM carriers WHERE name=? COLLATE NOCASE", (firm,)).fetchone()
+    own = next((i for i in billing.issuers(db) if i.get("own")), None)
+    label = f"{MONTHS_ES[int(month[5:7]) - 1]} {month[:4]}"
+    rows = [[(f"Viajes de {label} · {(company['legal_name'] if company and company['legal_name'] else firm)}", "title")]]
+    if company and company["nif"]:
+        rows.append([f"NIF {company['nif']}"])
+    if own:
+        rows.append([f"Facturar a: {own['name']}" + (f" · NIF {own['nif']}" if own.get("nif") else "")])
+    head = [(h, "head") for h in ("Fecha carga", "Fecha descarga", "Viaje", "OC", "Tractor", "Origen", "Destino", "Km",
+                                  "Importe viaje", "% este mes", "Importe")]
+    grand = 0.0
+
+    def block(name, kind, pct, fixed, lines, jobs, counted, pay, note):
+        nonlocal grand
+        rows.extend([[], [(f"Conductor: {name} · {PAY_TYPES.get(kind, ('',))[0]}", "bold"), "", "", "", "", note], head])
+        for l in lines:
+            amount = l.get("amount")
+            rows.append([_es_day(l.get("start")), _es_day(l.get("end")), l.get("number", ""), l.get("oc") or l.get("number", ""),
+                         billing.registration(l.get("plate", "")), l.get("from", ""), l.get("to", ""), round(l.get("km") or 0),
+                         (amount, "euro") if amount is not None else "sin precio", l.get("pct"),
+                         (l["counted"], "euro") if l.get("counted") is not None else ""]
+                        + (["≈ estimado a 24 t (sin peso)"] if l.get("estimated") else ["precio de la ruta (tarifa)"] if l.get("from_tariff") else []))
+        total = [("", "")] * 9
+        rows.append(total + [("Suma viajes", "bold"), (round(counted, 2), "euro_bold")])
+        if kind == "autonomo_local" and lines:
+            rows.append(total + [f"− {pct:g} %", (-round(counted * pct / 100, 2), "euro")])
+            if fixed:
+                rows.append(total + ["− Remolque (fijo mes)", (-round(fixed, 2), "euro")])
+        for job in jobs:
+            rows.append([job.get("day", "")[8:10] + "/" + job.get("day", "")[5:7] + "/" + job.get("day", "")[:4], "", "Taller", "",
+                         job.get("plate", ""), f"{job.get('hours'):g} h × {job.get('rate'):g} €/h", job.get("work", ""), "", "",
+                         "− Taller", (-round(job.get("amount") or 0, 2), "euro")])
+        rows.append(total + [("Total a facturar", "bold"), (round(pay, 2), "euro_bold")])
+        grand += pay
+
+    for s in closed:
+        block(s["name"], s["pay_type"], s["pct"], s["monthly_fixed"], s["lines"], s.get("workshop") or [], s["counted"],
+              s["pay"], f"Mes cerrado el {_es_day(s['closed_at'])}")
+    for g in open_groups:
+        lines = [l for l in g["lines"] if l["pct"] > 0]
+        note = "Pendiente de cerrar: puede cambiar" + (" · faltan precios o pesos" if g["missing"] or g["estimated"] else "")
+        block(g["name"], g["pay_type"], g["pct"], g["monthly_fixed"], lines, g["workshop"], g["counted"], g["pay"], note)
+    rows.extend([[], [("", "")] * 9 + [(f"TOTAL {firm}", "bold"), (round(grand, 2), "euro_bold")]])
+    safe = "".join(ch if ch.isascii() and ch.isalnum() else "-" for ch in firm).strip("-")[:40] or "firma"
+    body = xlsx.write_workbook(f"{label}", rows, (12, 12, 11, 9, 11, 34, 34, 7, 13, 9, 13, 26))
+    return f"Viajes-{month}-{safe}.xlsx", body

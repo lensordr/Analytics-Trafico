@@ -583,6 +583,20 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as error:
                 return self.send_body(404, {"error": str(error)})
             return self.send_body(200, body, "image/jpeg", {"Cache-Control": "private, max-age=86400"})
+        if path == "/api/pay.xlsx":
+            # The month of an autónomo firm, to send them so they invoice us.
+            try:
+                with connect(self.server.database) as db:
+                    filename, body = pay.export_xlsx(db, dict(parse_qsl(urlsplit(self.path).query)))
+            except ValueError as error:
+                return self.send_body(404, {"error": str(error)})
+            self.send_response(200)
+            self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return self.wfile.write(body)
         if path == "/api/invoice.pdf":
             try:
                 with connect(self.server.database) as db:
