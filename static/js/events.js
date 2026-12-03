@@ -1,11 +1,9 @@
 'use strict';
 // Event handlers (click, submit, change, input), auto-refresh and start-up. Load last.
-// Click anywhere on a journey card (Daily planning, Upcoming planning) to open the journey details; links, fields and selected text keep working.
+// Click anywhere on a journey card (Daily planning) to open the journey details; links, fields and selected text keep working.
 function openCardJourney(event){const card=event.target.closest('.journey-row[data-order-id],.trailer-load[data-order-id],.today-row[data-order-id]');if(!card||event.target.closest('a,input,select,textarea,label,summary,details'))return;if(String(window.getSelection?.()||'').trim())return;orderDetail(card.dataset.orderId);}
 document.addEventListener('click',async event=>{const nav=event.target.closest('[data-view]');if(nav){navigate(nav.dataset.view);return;}const button=event.target.closest('[data-action]');if(!button){openCardJourney(event);return;}const action=button.dataset.action,id=button.dataset.id;const form=button.closest('form');try{
   if(action==='close'){$('#modal').close();return;}
-  if(action==='refresh-upcoming'){await refresh();return;}
-  if(action==='upcoming-open-day'){selectedDay=button.dataset.date;period=1;filters.plate=state.trucks.find(t=>t.id===Number(button.dataset.truck))?.plate||'';filters.loading='';filters.unloading='';filters.operation='';filters.status='';navigate('planner');return;}
   if(action.startsWith('go-')){navigate(action.slice(3));return;}
   if(action==='new-material'){openMaterial();return;}
   if(action==='new-tariff'){openTariff();return;}
@@ -58,7 +56,6 @@ document.addEventListener('click',async event=>{const nav=event.target.closest('
   if(action==='map-unselect'){mapSelected=null;mapGroup=null;renderMapSide();drawFleetMap();return;}
   if(action==='map-exact'){await exactKm(closestAssemblies()||[]);return;}
   if(action==='map-order'){const r=(closestAssemblies()||[]).find(x=>x.t.id===Number(id));if(!r)return;const t=mapTarget();openOrder({truck_id:r.t.id,driver_id:r.driver?.id||r.t.driver_id,trailer_id:r.t.trailer_id||'',loading_id:t?.id||'',pickup_at:dispatchStamp(Math.max(r.arrive,mapSearch.at?Date.parse(mapSearch.at):0))});return;}
-  if(action==='upcoming-mode'){upcomingMode=button.dataset.mode;render();return;}
   if(action==='suggest-tractor'){renderTractorSuggestions(form);return;}
   if(action==='close-suggest'){$('#tractor-suggest').innerHTML='';return;}
   if(action==='use-tractor'){setSearchSelectValue(form,'truck_id',id);form.elements.truck_id.dispatchEvent(new Event('change',{bubbles:true}));if(button.dataset.driver)form.elements.driver_id.value=button.dataset.driver;$('#tractor-suggest').innerHTML='';toast('Tractor chosen. Check the trailer and press Check times.');return;}
@@ -94,7 +91,12 @@ document.addEventListener('click',async event=>{const nav=event.target.closest('
     finally{button.disabled=false;}return;}
   if(action==='relay-picked-up'){const at=button.parentElement.querySelector('[data-relay-picked]')?.value;button.disabled=true;
     try{const result=await api('/api/relay-picked-up',{order_id:Number(id),seq:Number(button.dataset.seq),at:at||null});await refresh();orderDetail(id);toast(result.message);}finally{button.disabled=false;}return;}
-  if(action==='assign-tractor'){const box=button.closest('.relay-edit'),seq=Number(button.dataset.seq);const result=await api('/api/assign-tractor',{order_id:Number(id),seq,truck_id:box.querySelector('[data-search-select^="relay_truck_"] [data-search-hidden]').value||null,driver_id:box.querySelector('[data-relay-driver]').value||null,pickup_at:box.querySelector('[data-relay-pickup]')?.value||null});await refresh();orderDetail(id);toast(result.message);return;}
+  if(action==='assign-tractor'){const box=button.closest('.relay-edit'),seq=Number(button.dataset.seq);const result=await api('/api/assign-tractor',{order_id:Number(id),seq,truck_id:box.querySelector('[data-search-select^="relay_truck_"] [data-search-hidden]').value||null,driver_id:box.querySelector('[data-relay-driver]').value||null,pickup_at:box.querySelector('[data-relay-pickup]')?.value||null});await refresh();if(button.dataset.back)$('#modal').close();else orderDetail(id);toast(result.message);return;}
+  if(action==='parked-assign'){parkedAssign(id,button.dataset.seq);return;}
+  if(action==='parked-clear'){parkedDay='';parkedBy='';render();return;}
+  if(action==='relay-take'){const f=button.closest('form'),r=f?._relay;if(!r)return;const truck=f.elements.truck_id.value;if(!truck)throw new Error('Choose the tractor first.');
+    const at=f.elements.pickup_at?.value||'',pickup=at&&dispatchInputInstant(at)>=Date.parse(r.left)?at:null;
+    const result=await api('/api/assign-tractor',{order_id:r.order_id,seq:r.seq,truck_id:Number(truck),driver_id:f.elements.driver_id.value||null,pickup_at:pickup});$('#modal').close();await refresh();toast(result.message);return;}
   if(action==='copy-wa'){const text=form.elements.text.value;try{await navigator.clipboard.writeText(text);toast('Message copied.');}catch{form.elements.text.select();toast('Select all and copy (Ctrl+C).',true);}return;}
   if(action==='edit-order'){const o=state.orders.find(x=>x.id===Number(id)),stops=orderStops(o),last=stops[stops.length-1];openOrder({...o,clock:o.clock_input,timing:o.plan?.end_state?'rules':'manual',unloading_arrive_at:last.planned_at,route_mode:o.route_source==='Manual'?'manual':'here',material_id:stops[0]?.material_id||'',loading_weight_kg:stops[0]?.weight_kg??'',unloading_weight_kg:last.weight_kg??'',via:stops.slice(1,-1),distance_km:last.leg_km??o.distance_km,driving_hours:last.leg_hours??o.driving_hours});return;}
   if(action==='add-via'){if(button.dataset.kind==='Tractor change'&&form?.elements.timing&&form.elements.timing.value!=='manual'){form.elements.timing.value='manual';toast('Arrival times set to “I enter them”: each tractor has its own driver.');}$('#via-stops').insertAdjacentHTML('beforeend',viaRow({kind:button.dataset.kind}));syncTiming();$('#order-preview').innerHTML='';$('#via-stops').lastElementChild.querySelector('select').focus();return;}
@@ -134,7 +136,7 @@ document.addEventListener('submit',async event=>{event.preventDefault();const fo
   if(form.getAttribute('id')==='km-truck-form'){await saveKmTruck(form);}
   if(form.getAttribute('id')==='itv-form'){const data=formObject(form);if(data.id)data.id=Number(data.id);else delete data.id;await api('/api/itv',data);$('#modal').close();await refresh();toast('ITV saved.');}
   if(form.classList.contains('contact-form')){const data=formObject(form),inNearby=!!form.closest('#nearby-results');const result=await api('/api/location-contact',{location_id:Number(form.dataset.location),result:data.result,note:data.note||''});await refresh();if(inNearby&&nearbyQuery)await openNearby(nearbyQuery);else $('#modal').close();toast(result.message);}
-  if(form.getAttribute('id')==='order-form'){if(renderLoadingRestSuggestion(form)){$('#rest-suggestion').scrollIntoView({block:'nearest'});return;}if(!await ensureOrderCoordinates(form,true)){form.querySelector('.order-geo-box')?.scrollIntoView({block:'nearest'});return;}const data=orderData(form),times=manualTiming(form)?Math.min(4,Math.max(1,Number(data.repeat)||1)):1;delete data.repeat;
+  if(form.getAttribute('id')==='order-form'){if(!form.elements.id.value&&form._relay&&!confirm('This trailer is waiting on another trip that already has the client, price and unloading. A new order bills the same load twice.\n\nUse "Take it on" instead. Create a new order anyway?'))return;if(renderLoadingRestSuggestion(form)){$('#rest-suggestion').scrollIntoView({block:'nearest'});return;}if(!await ensureOrderCoordinates(form,true)){form.querySelector('.order-geo-box')?.scrollIntoView({block:'nearest'});return;}const data=orderData(form),times=manualTiming(form)?Math.min(4,Math.max(1,Number(data.repeat)||1)):1;delete data.repeat;
     // The same trip several times in a row: each next one starts when the previous one leaves the tractor free.
     const made=[],warnings=[];let result=null,batch={...data,repeat_next:times>1};
     for(let i=0;i<times;i++){try{result=await api('/api/orders',batch);}catch(error){if(!made.length)throw error;warnings.push(`Trip ${i+1} not created: ${error.message}`);break;}
@@ -153,10 +155,6 @@ document.addEventListener('change',event=>{const input=event.target;
   if(input.id==='itv-file'&&input.files?.[0]){const file=input.files[0];input.value='';(async()=>{try{if(file.size>2000000)throw new Error('The Excel file is too large (max 2 MB).');itvImportFile=await readFileBase64(file);itvImportModal(await api('/api/itv-import',{file:itvImportFile}));}catch(error){itvImportFile=null;toast(error.message,true);}})();return;}
   if(input.id==='show-archived'){showArchived=input.checked;render();return;}
   if(['nearby-radius','nearby-all','nearby-load','nearby-away'].includes(input.id)&&nearbyQuery){const all=$('#nearby-all'),load=$('#nearby-load'),away=$('#nearby-away');openNearby({...nearbyQuery,radius_km:Number($('#nearby-radius').value),...(all?{include_all:all.checked}:{}),...(load?{load_t:Number(load.value)}:{}),...(away?{weekend_away:away.checked}:{})});return;}
-  if(input.id==='upcoming-week'){weekOffset=Number(input.value);if(weekOffset===2)weekCount=1;loadUpcoming();return;}
-  if(input.id==='upcoming-count'){weekCount=Number(input.value);loadUpcoming();return;}
-  if(input.id==='upcoming-truck'){upcomingTruck=input.value;render();return;}
-  if(input.id==='upcoming-operation'){upcomingOperation=input.value;render();return;}
   if(input.id==='planning-date'&&input.value){selectedDay=input.value;render();}
   if(input.dataset.filter){filters[input.dataset.filter]=input.value;render();}
   if(input.name==='truck_id'&&input.closest('#order-form')){const truck=state.trucks.find(t=>t.id===Number(input.value));if(truck){const form=$('#order-form');form.elements.driver_id.value=truck.driver_id||'';setSearchSelectValue(form,'trailer_id',truck.trailer_id);preloadFromTrailer(form,truck.trailer_id);}}
@@ -207,7 +205,7 @@ async function liveUpdate(full=false){if(!state||document.hidden)return;let mark
   if($('#modal').open||kmEditing||ptDrag||ptRowDrag||document.activeElement?.matches?.('input,select,textarea')){updateAlertCount();return;}
   try{const changed=await loadState();if(mark)seenChanges=mark;if(!changed){updateAlertCount();return;}$('#nav-count').textContent=state.orders.filter(x=>x.status==='Planned'||x.status==='In transit').length;
     if(LIVE_SKIP_VIEWS.includes(view)){updateAlertCount();updateItvCount();updateBillingCount();return;}
-    const main=$('#main'),y=window.scrollY,inner=main?main.scrollTop:0;render();window.scrollTo(0,y);if(main)main.scrollTop=inner;if(view==='upcoming')await loadUpcoming();}catch(error){}}
+    const main=$('#main'),y=window.scrollY,inner=main?main.scrollTop:0;render();window.scrollTo(0,y);if(main)main.scrollTop=inner;}catch(error){}}
 setInterval(()=>liveUpdate(),5000);
 setInterval(()=>liveUpdate(true),60000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)liveUpdate();});

@@ -2,6 +2,14 @@
 
 Kept by the manager. Newest first. Each entry: date · team(s) · task · result · open items.
 
+## 2026-12-03 · manager · Upcoming planning removed; parked trailers take-on + filters — committed and pushed (user OK)
+- Upcoming tab and page code removed (nav, view, events); shared helpers kept in upcoming.js (weekStart, dispatch clock,
+  waitingTrailers, finalTrailerId). Backend /api/upcoming + upcoming.py left in place (unused by UI, tests kept).
+- Live parked trailers are all relays (Tractor change in the same order). Order form: picking such a trailer fills loading,
+  client, final unloading and offers "Take it on" (/api/assign-tractor on the original trip); saving a new order asks first.
+- Parked trailers tab: Assign/Change tractor button (same API, data-back closes the modal); filters day parked (30 days)
+  and parked by (driver who left it). Checked on a fresh live copy; 96 tests OK.
+
 ## 2026-12-03 · manager · Tariffs: Duplicate button — committed and pushed (user OK)
 - tariffs.js row button "Duplicate"; events.js duplicate-tariff opens the form as a new tariff with every field copied
   (price date = today). Same route/stops/basis while active is refused by save_tariff. Checked on a copy.
