@@ -2,6 +2,14 @@
 
 Kept by the manager. Newest first. Each entry: date · team(s) · task · result · open items.
 
+## 2026-12-04 · manager · Edit data on trips under way / delivered + tariff clients in Billing (not committed yet)
+- orders.edit_order_data + /api/order-data: client, price (basis, rate, agreed total), references, notes of an In transit /
+  Completed order not on an invoice; stops, times, vehicles, confirmations untouched. Chosen client without a price: its
+  newest active tariff of the route (route_matches) is linked and gives the price when > 0.
+- order-detail.js "Edit data" button + form (← Back to the card); billing.js client select also lists clients with tariffs.
+- Cause found: WT-17335 (OC 15928) had no client_id; Jasaro tariff 1183 is at 0 €/t. Checked on a live copy: Jasaro block,
+  450 € ready. test_planning_guards +1; 106 tests OK.
+
 ## 2026-12-03 · manager · Drivers pay: filters, route tariff price, Excel per autónomo firm — committed and pushed (user OK)
 - pay.js filters: driver search, firm (drivers.carrier), pay type; card shows the firm. Row of Excel buttons per firm
   with trips in the month, MalcomTrans and Cozba excluded.

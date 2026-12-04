@@ -42,6 +42,7 @@ document.addEventListener('click',async event=>{const nav=event.target.closest('
   if(action==='today'){selectedDay=dayOf(state.now);render();return;}
   if(action==='clear-filters'){for(const key of Object.keys(filters))filters[key]='';render();return;}
   if(action==='order-detail'){orderDetail(id);return;}
+  if(action==='edit-order-data'){openOrderData(id);return;}
   if(action==='plan-select'){plannerSel=Number(id);for(const el of document.querySelectorAll('.pt-trip'))el.classList.toggle('sel',el.dataset.id===id);const side=$('.pt-side');if(side)side.innerHTML=plannerSide();return;}
   if(action==='plan-chip'){plannerChip=id;render();return;}
   if(action==='plan-tab'){plannerTab=id;render();return;}
@@ -130,6 +131,7 @@ document.addEventListener('click',async event=>{const nav=event.target.closest('
 function fillClock(response){const form=$('#order-form');for(const [key,value] of Object.entries(response.clock))form.elements['clock_'+key].value=Number(value).toFixed(2);$('#clock-message').textContent=response.message;$('details',form).open=true;$('#order-preview').innerHTML='';form._restCreditFrom=null;form._plannedClock=false;renderLoadingRestSuggestion(form);}
 document.addEventListener('submit',async event=>{event.preventDefault();const form=event.target;if(!validateSearchSelections(form))return;const button=$('[type=submit]',form);if(button)button.disabled=true;const error=$('.form-error',form);if(error)error.textContent='';try{
   if(form.getAttribute('id')==='master-form'){const data=formObject(form);if(data.id)data.id=Number(data.id);const result=await api('/api/'+form.dataset.type,data);const returnTo=form._returnTo;if(returnTo?.request)await api('/api/request-place',{...returnTo.request,location_id:result.id});$('#modal').close();await refresh();if(returnTo?.request){render();toast('Place saved and set on the request.');return;}if(returnTo?.newClient){openTariff(null,{client_id:result.id});toast('Client saved. Add its first route: it shows under Clients once it has one.');return;}if(returnTo?.nearby)await openNearby(returnTo.nearby);else if(returnTo)openOrder({...returnTo.draft,[returnTo.slot]:result.id});toast('Saved successfully.');}
+  if(form.getAttribute('id')==='order-data-form')await saveOrderData(form);
   if(form.getAttribute('id')==='workshop-form')await saveWorkshopJob(form);
   if(form.getAttribute('id')==='ws-review-form')await saveWorkshopReview(form);
   if(form.getAttribute('id')==='carrier-form'){const data=formObject(form);if(data.id)data.id=Number(data.id);else delete data.id;await api('/api/carriers',data);$('#modal').close();await refresh();toast('Company data saved.');}

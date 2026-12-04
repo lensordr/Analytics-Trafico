@@ -71,6 +71,28 @@ class PlanningGuardTests(unittest.TestCase):
             self.assertEqual((row["status"],row["pickup_at"][:16]),("Completed","2030-01-07T08:00"))
             self.assertEqual([s["status"] for s in app.order_stop_rows(db,order)],["Done","Done"])
 
+    def test_delivered_trip_gets_client_price_and_notes_but_keeps_its_stops(self):
+        with connect(self.database) as db:
+            planned = app.create_order(db,self.payload("2030-02-07T08:00","2030-02-08T15:00"))
+            with self.assertRaisesRegex(ValueError, "use Edit"):
+                orders.edit_order_data(db,{"id":planned})
+            order = self.completed(db)
+            before = [dict(r) for r in db.execute("SELECT * FROM order_stops WHERE order_id=? ORDER BY seq",(order,))]
+            client = app.save_master(db,"locations",{"company":"New Client","city":"Lyon","postal_code":"69001","country":"France","lat":45.76,"lon":4.84})
+            db.execute("INSERT INTO tariffs (client_id, from_id, to_id, basis, rate, price_date) VALUES (?,?,?,?,?,?)",
+                       (client,self.a,self.b,"trip",900,"2029-12-01"))
+            orders.edit_order_data(db,{"id":order,"client_id":client,"reference":"R-1","notes":"late"})
+            row = app.item(db,"orders",order)
+            self.assertEqual((row["client_id"],row["rate_basis"],row["rate"],row["reference"],row["notes"],row["status"]),
+                             (client,"trip",900,"R-1","late","Completed"))
+            self.assertIsNotNone(row["tariff_id"])
+            orders.edit_order_data(db,{"id":order,"client_id":client,"price_eur":"750"})  # a typed total wins
+            self.assertEqual(app.item(db,"orders",order)["price_eur"],750)
+            self.assertEqual([dict(r) for r in db.execute("SELECT * FROM order_stops WHERE order_id=? ORDER BY seq",(order,))],before)
+            self.invoice(db, order)
+            with self.assertRaisesRegex(ValueError, "cancel the invoice first"):
+                orders.edit_order_data(db,{"id":order,"client_id":client})
+
     def test_cancel_only_while_planned(self):
         with connect(self.database) as db:
             order = app.create_order(db,self.payload())

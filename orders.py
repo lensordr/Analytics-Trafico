@@ -7,7 +7,7 @@ import routing
 from common import identity, item, text
 from masters import selected_trailer
 from materials import material_label
-from tariffs import order_price
+from tariffs import order_price, route_matches
 from planner import WORK_KINDS, Clock, UTC, ZONE, closed_label, number, parse_time, route_plan, stamp, week_key, working_start
 from storage import begin_write, reserve_id, rows
 
@@ -46,6 +46,33 @@ def cancel_order(db, order_id):
     begin_write(db)
     db.execute("UPDATE orders SET status='Cancelled' WHERE id=?", (order["id"],))
     return order
+
+
+def edit_order_data(db, data):
+    """Client, price, references and notes of a trip already under way or delivered (not on an invoice).
+    The stops, times, vehicles and confirmations stay as they are: only the full Edit (planned orders) changes those."""
+    order = item(db, "orders", data.get("id"))
+    if order["status"] == "Cancelled":
+        raise ValueError(f"{order['number']} is cancelled.")
+    if order["status"] == "Planned":
+        raise ValueError(f"{order['number']} is still planned: use Edit.")
+    refuse_if_invoiced(db, order)
+    stops = [{"kind": row["kind"], "location": {"id": row["location_id"]}} for row in order_stop_rows(db, order["id"])]
+    client = data.get("client_id") or None
+    # The order's tariff stays only when it is the chosen client's; else the client's newest active tariff of this route.
+    tariff = item(db, "tariffs", order["tariff_id"]) if order["tariff_id"] else None
+    if tariff and (not client or tariff["client_id"] != int(client)):
+        tariff = None
+    if client and not tariff:
+        tariff = next((t for t in db.execute(
+            "SELECT * FROM tariffs WHERE client_id=? AND from_id=? AND to_id=? AND active=1 ORDER BY price_date DESC, id DESC",
+            (int(client), stops[0]["location"]["id"], stops[-1]["location"]["id"])) if route_matches(t, stops)), None)
+    values = order_price(db, {**data, "client_id": client, "tariff_id": tariff["id"] if tariff else None}, stops)
+    if values["rate"] is None and values["price_eur"] is None and tariff and (tariff["rate"] or 0) > 0:
+        values.update(rate_basis=tariff["basis"], rate=tariff["rate"])  # no price typed: the tariff's
+    values["notes"] = text(data, "notes", False, 5000)
+    db.execute("UPDATE orders SET " + ",".join(f"{key}=?" for key in values) + " WHERE id=?", (*values.values(), order["id"]))
+    return {"message": f"{order['number']} saved."}
 
 
 def order_timing(data):

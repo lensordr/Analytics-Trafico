@@ -40,7 +40,7 @@ from tariffs import delete_tariff, save_tariff
 import photos
 from nearby import log_contact, nearby_companies
 from nextloads import next_loads
-from orders import cancel_order, repeat_pickup, assign_tractor, park_after_stop, relay_picked_up, set_card_order, build_plan, carry_clock, create_order, set_stop_status, update_stop_eta, uses_rules, move_order, order_overlaps
+from orders import cancel_order, repeat_pickup, assign_tractor, park_after_stop, relay_picked_up, set_card_order, edit_order_data, build_plan, carry_clock, create_order, set_stop_status, update_stop_eta, uses_rules, move_order, order_overlaps
 from planner import UTC, ZONE, parse_time, stamp
 from storage import TursoReplica, backup_to, connect, rows
 from upcoming import weekly_availability
@@ -739,6 +739,8 @@ class Handler(BaseHTTPRequestHandler):
                     result = billing.billing_state(db,data)
                 elif path == "/api/billing-line":
                     result = billing.save_line(db,data)
+                elif path == "/api/order-data":
+                    result = edit_order_data(db,data)
                 elif path == "/api/billing-move-client":
                     result = billing.move_client(db,data)
                 elif path == "/api/billing-client":
