@@ -2,6 +2,14 @@
 
 Kept by the manager. Newest first. Each entry: date · team(s) · task · result · open items.
 
+## 2026-12-07 · manager · Manual invoice in Billing (not committed yet)
+- billing._issue: shared tail of create_invoice (checks, dates, IVA, number, totals, insert, client memory); create_invoice
+  behaviour unchanged. billing.create_manual_invoice + /api/invoice-manual: client, issuer, typed lines (day, loading /
+  unloading place, tractor, trailer, OC, refs, material, € per trip or € per tonne with weight). No order created or
+  linked (user choice: "Doar factura"); no indexación, client's remembered indexación kept. Cancel works as usual.
+- billing.js "＋ Manual invoice" button by the tabs, form with lines (+ Add line copies day/tractor/trailer/basis), totals.
+- test_billing_guards +1; 107 tests OK. Checked on a live copy (V-618-2026, Jasaro, 1,520 € base).
+
 ## 2026-12-04 · manager · Edit data on trips under way / delivered + tariff clients in Billing (not committed yet)
 - orders.edit_order_data + /api/order-data: client, price (basis, rate, agreed total), references, notes of an In transit /
   Completed order not on an invoice; stops, times, vehicles, confirmations untouched. Chosen client without a price: its

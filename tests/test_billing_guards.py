@@ -109,6 +109,31 @@ class BillingGuardTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT base FROM invoices WHERE id=?", (made["id"],)).fetchone()[0], 260.07)
 
 
+    def test_manual_invoice_has_typed_lines_and_no_trip(self):
+        with connect(self.database) as db:
+            db.execute("UPDATE locations SET index_pct=3 WHERE id=?", (self.a,))
+            order = self.order(db)
+            line = {"day": "2030-01-20", "from_id": self.a, "to_id": self.b, "tractor": "TEST-001 (NICK)", "trailer": "TR-9",
+                    "basis": "trip", "rate": "500", "reference": "R1"}
+            for bad in ({"rate": "0"}, {"day": ""}, {"to_id": None}, {"basis": "loading_t", "weight_kg": ""}):
+                with self.assertRaises(ValueError, msg=bad):
+                    billing.create_manual_invoice(db, {"client_id": self.a, "vat_type": "es21",
+                                                       "lines": [{**line, **bad}]})
+            result = billing.create_manual_invoice(db, {"client_id": self.a, "issue_date": "2030-02-01", "vat_type": "es21",
+                                                        "irpf_pct": 0, "lines": [line, {**line, "day": "2030-01-05",
+                                                        "basis": "loading_t", "weight_kg": "24500", "rate": "20"}]})
+            inv = db.execute("SELECT * FROM invoices WHERE id=?", (result["id"],)).fetchone()
+            self.assertEqual((inv["base"], inv["iva"], inv["total"], inv["index_amount"], inv["period"]),
+                             (990, 207.9, 1197.9, 0, "2030-01-1"))
+            printed = __import__("json").loads(inv["lines"])
+            self.assertEqual([l["day"] for l in printed], ["2030-01-05", "2030-01-20"])
+            self.assertEqual((printed[1]["vehicles"], printed[1]["from"]), ("TEST-001 / TR-9", "Warehouse A (Madrid)"))
+            self.assertIsNone(app.item(db, "orders", order)["invoice_id"])  # trips stay Pending
+            self.assertEqual(app.item(db, "locations", self.a)["index_pct"], 3)  # remembered indexación kept
+            self.assertIsNotNone(billing.invoice_pdf(db, result["id"])[1])
+            billing.cancel_invoice(db, {"id": result["id"]})
+            self.assertIsNone(db.execute("SELECT id FROM invoices WHERE id=?", (result["id"],)).fetchone())
+
     def test_trip_moves_to_another_client_block_only_before_its_invoice(self):
         with connect(self.database) as db:
             other = app.save_master(db, "locations", {"company": "Client Two", "city": "Madrid", "postal_code": "28002",

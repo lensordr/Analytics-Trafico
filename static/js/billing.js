@@ -26,7 +26,7 @@ function billingView(){const head=heading('Billing','Delivered trips are Pending
   if(billingError)return head+`<div class="form-error">${esc(billingError)}</div>`;if(!billingData)return head+'<section class="panel loading">Loading billing…</section>';
   const pending=billingData.pending,trips=pending.reduce((n,g)=>n+g.lines.length,0),live=billingData.invoices.filter(i=>i.status!=='Cancelled');
   const tab=(k,label,n)=>`<button type="button" class="${billingTab===k?'selected':''}" data-bill="tab" data-tab="${k}">${label}${n!=null?` <b>${n}</b>`:''}</button>`;
-  return head+`<div class="view-toggle bill-tabs">${tab('pending','⏳ Pending',trips)}${tab('done','✓ Done · invoices',live.length)}${tab('pay','💶 Driver pay')}${tab('issuers','🏷 Issuers',billingData.issuers.length)}</div>`
+  return head+`<div class="view-toggle bill-tabs">${tab('pending','⏳ Pending',trips)}${tab('done','✓ Done · invoices',live.length)}${tab('pay','💶 Driver pay')}${tab('issuers','🏷 Issuers',billingData.issuers.length)}<button type="button" class="bill-manual" data-bill="manual">＋ Manual invoice</button></div>`
     +(billingTab==='done'?invoicesPanel():billingTab==='issuers'?issuersPanel():billingTab==='pay'?payPanel():pendingPanel());}
 function pendingPanel(){const months=[...new Set(billingData.pending.map(g=>g.month))].sort().reverse(),q=billingQuery.trim().toLowerCase();
   const shown=billingData.pending.filter(g=>(!billingMonth||g.month===billingMonth)&&(!q||billVisible(g).length));
@@ -114,7 +114,7 @@ function openIssuer(id){const i=billingData.issuers.find(x=>x.id===Number(id))||
   <div class="span-2">${f('Footer · contact line','contact',i.contact,'maxlength="200" placeholder="phone · email · web"')}</div><div class="span-2">${f('Footer · registry / legal line','registry',i.registry,'maxlength="300"')}</div>
   </div><div class="form-actions"><button type="button" class="btn" data-action="close">Cancel</button><button type="submit" class="btn primary">Save</button></div></form>`,'BILLING');}
 document.addEventListener('click',async event=>{const el=event.target.closest?.('[data-bill]');if(!el)return;const what=el.dataset.bill;
-  try{if(what==='tab'){billingTab=el.dataset.tab;render();}else if(what==='invoice')openInvoice(el.dataset.key);else if(what==='issuer')openIssuer(el.dataset.id);
+  try{if(what==='tab'){billingTab=el.dataset.tab;render();}else if(what==='invoice')openInvoice(el.dataset.key);else if(what==='issuer')openIssuer(el.dataset.id);else if(what==='manual')openManualInvoice();
     else if(what==='cancel'){const i=billingData.invoices.find(x=>x.id===Number(el.dataset.id));
       showModal(`Cancel invoice ${i.number}`,`<div class="bill-cancel">${errorBox}<p>${esc(i.client)} · ${euro(i.total)}.</p><p>The invoice is <strong>deleted</strong>, its trips go back to <strong>Pending</strong> to correct them, and <strong>${esc(i.number)}</strong> is free: the next invoice takes it.</p>
       <div class="form-actions"><button type="button" class="btn" data-action="close">Keep the invoice</button><button class="btn danger" data-bill="cancel-go" data-id="${i.id}">Delete ${esc(i.number)}</button></div></div>`,'BILLING');}
@@ -136,10 +136,63 @@ document.addEventListener('change',async event=>{const input=event.target;if(inp
   if(!input.dataset?.billField)return;try{await saveBillLine(input.closest('[data-line]'));}catch(error){toast(error.message,true);}});
 document.addEventListener('input',event=>{const input=event.target;if(input.dataset?.billFilter==='q'){billingQuery=input.value;render();const el=$('#bill-q');if(el){el.focus();el.setSelectionRange(el.value.length,el.value.length);}return;}
   if(input.closest?.('#invoice-form'))invoiceTotals();});
-document.addEventListener('submit',async event=>{const form=event.target;const formId=form.getAttribute?.('id');if(!['invoice-form','issuer-form'].includes(formId))return;event.preventDefault();
+document.addEventListener('submit',async event=>{const form=event.target;const formId=form.getAttribute?.('id');if(!['invoice-form','issuer-form','manual-invoice-form'].includes(formId))return;event.preventDefault();
   if(form._busy)return;form._busy=true;const button=$('[type=submit]',form);
-  try{if(button)button.disabled=true;if(formId==='invoice-form'){const g=billingData.pending.find(x=>x.key===form.dataset.key),data=formObject(form);const index_ids=billPicked(g).filter(l=>l.indexed!==false).map(l=>l.order_id);
+  try{if(button)button.disabled=true;if(formId==='manual-invoice-form')await saveManualInvoice(form);else if(formId==='invoice-form'){const g=billingData.pending.find(x=>x.key===form.dataset.key),data=formObject(form);const index_ids=billPicked(g).filter(l=>l.indexed!==false).map(l=>l.order_id);
       const result=await api('/api/invoice-create',{...data,index_ids,order_ids:billPicked(g).flatMap(l=>l.order_ids||[l.order_id])});
       $('#modal').close();await refresh();await loadBilling();toast(result.message);window.open('/api/invoice.pdf?id='+result.id,'_blank','noopener');}
     else{const data=formObject(form);if(data.id)data.id=Number(data.id);else delete data.id;const result=await api('/api/billing-issuer',data);$('#modal').close();await loadBilling();toast(result.message);}}
   catch(error){showError(form,error);}finally{form._busy=false;if(button)button.disabled=false;}});
+
+// ---------------------------------------------------------------- Manual invoice: lines typed by hand, no trip in the app
+const MAN_BASES=[['trip','€ per trip'],['loading_t','€ per tonne']];
+let manLineSeq=0;
+function manAccounts(issuer){return issuer?.accounts?.length?`<label for="man-iban">Bank account for the payment</label><select id="man-iban" name="iban">${issuer.accounts.map(a=>`<option value="${esc(a.iban)}">${esc(a.bank||'Bank')} · ${esc(ibanText(a.iban))}</option>`).join('')}</select>`:notice(`Add the bank accounts of ${esc(issuer?.name||'the issuer')} in Billing › Issuers to print the IBAN.`,true);}
+function manLine(v={}){const n=manLineSeq++,f=(label,key,attrs='')=>`<div class="field"><label>${label}</label><input data-m="${key}" value="${esc(v[key]??'')}" ${attrs}></div>`;
+  return `<div class="man-line" data-mline="${n}"><div class="man-line-head"><strong>Line</strong><button type="button" class="link-button" data-bill="man-remove">✕ Remove</button></div><div class="man-grid">
+  ${f('Date','day','type="date" required')}${f('Trip / OC (optional)','number','maxlength="40"')}
+  <div class="span-2 man-places">${locationPicker('Loading','from_id_'+n,v.from_id||'',{placeholder:'Search loading place…'})}${locationPicker('Unloading','to_id_'+n,v.to_id||'',{placeholder:'Search unloading place…'})}</div>
+  ${f('Tractor','tractor','list="man-trucks" maxlength="80" autocomplete="off"')}${f('Trailer','trailer','list="man-trailers" maxlength="80" autocomplete="off"')}
+  ${f('Loading ref. (optional)','reference','maxlength="80"')}${f('Unloading ref. (optional)','unload_reference','maxlength="80"')}
+  ${f('Material (optional)','material','maxlength="200"')}<div class="field"><label>Price calculated</label><select data-m="basis">${MAN_BASES.map(([k,l])=>`<option value="${k}" ${v.basis===k?'selected':''}>${l}</option>`).join('')}</select></div>
+  ${f('Weight (kg)','weight_kg','type="number" min="0" max="100000" step="1"')}${f('Price (€)','rate','type="number" min="0" max="100000" step="0.01" required')}
+  <div class="field"><label>Amount</label><div class="price-total" data-m-amount>—</div></div></div></div>`;}
+function manLineAmount(row){const g=k=>row.querySelector(`[data-m="${k}"]`)?.value,rate=Number(g('rate')||0);
+  if(!(rate>0))return null;if(g('basis')==='loading_t'){const kg=Number(g('weight_kg')||0);return kg>0?billMoney(kg/1000*rate):null;}return billMoney(rate);}
+function manLines(form){return [...form.querySelectorAll('[data-mline]')].map(row=>{const n=row.dataset.mline,line={from_id:Number(form.elements['from_id_'+n]?.value)||null,to_id:Number(form.elements['to_id_'+n]?.value)||null};
+  for(const input of row.querySelectorAll('[data-m]'))line[input.dataset.m]=input.value;return line;});}
+function openManualInvoice(){const own=billingData.issuers.find(i=>i.own)||billingData.issuers[0],today=dayOf(state.now);manLineSeq=0;
+  showModal('Manual invoice',`<form id="manual-invoice-form">${errorBox}
+  <p class="subtitle">Lines typed by hand, for trips that are not in the app or extra services. No trip is created: Daily planning, Analytics and Driver pay do not change. The invoice takes the next number of the issuer's series.</p>
+  <datalist id="man-trucks">${state.trucks.filter(t=>!t.archived_at).map(t=>`<option value="${esc(t.plate.replace(/\s*\(.*?\)/g,''))}">`).join('')}</datalist><datalist id="man-trailers">${state.trailers.filter(t=>!t.archived_at).map(t=>`<option value="${esc(t.plate)}">`).join('')}</datalist>
+  <div class="form-grid"><div class="span-2">${locationPicker('Client · who pays','client_id','',{placeholder:'Search client…'})}</div>
+  <div class="field"><label for="man-issuer">Issued by</label><select id="man-issuer" name="issuer_id">${billingData.issuers.map(i=>`<option value="${i.id}" ${i.id===own.id?'selected':''}>${esc(i.name||i.carrier)} · series ${esc(i.series)}</option>`).join('')}</select></div>
+  <div class="field"><label for="man-date">Invoice date</label><input id="man-date" name="issue_date" type="date" required value="${today}"></div>
+  <div class="field span-2" id="man-iban-box">${manAccounts(own)}</div>
+  <div class="field"><label for="man-due">Payment date (optional)</label><input id="man-due" name="due_date" type="date"></div>
+  <div class="field"><label for="man-iva">IVA</label><select id="man-iva" name="vat_type">${vatOptions('')}</select><small id="man-vat-note"></small></div>
+  <div class="field"><label for="man-irpf">IRPF retention %</label><input id="man-irpf" name="irpf_pct" type="number" min="0" max="30" step="0.01" value="${own.irpf_pct}"></div>
+  <div class="field span-2"><label for="man-notes">Note on the invoice (optional)</label><input id="man-notes" name="notes" maxlength="500"></div></div>
+  <div class="section-title">Lines</div><div id="man-lines">${manLine({day:today})}</div><button type="button" class="btn small" data-bill="man-add">＋ Add line</button>
+  <div class="bill-totals" id="man-totals"></div>
+  <div class="form-actions"><button type="button" class="btn" data-action="close">Cancel</button><button type="submit" class="btn primary">Create invoice</button></div></form>`,'BILLING');manTotals();}
+function manTotals(){const form=$('#manual-invoice-form');if(!form)return;let base=0;
+  for(const row of form.querySelectorAll('[data-mline]')){const a=manLineAmount(row);row.querySelector('[data-m-amount]').textContent=a==null?'—':euro(a);base+=a||0;}
+  base=billMoney(base);const vat=billingData.vat_types[form.elements.vat_type.value],iva=billMoney(base*vat.pct/100),irpf=billMoney(base*Number(form.elements.irpf_pct.value||0)/100);
+  $('#man-vat-note').textContent=vat.note?'Printed on the invoice: '+vat.note:'';
+  $('#man-totals').innerHTML=`<div><span>Base</span><strong>${euro(base)}</strong></div><div><span>IVA ${vat.pct}%</span><strong>${euro(iva)}</strong></div>${irpf?`<div><span>IRPF</span><strong>−${euro(irpf)}</strong></div>`:''}<div class="grand"><span>Total</span><strong>${euro(billMoney(base+iva-irpf))}</strong></div>`;}
+document.addEventListener('click',event=>{const el=event.target.closest?.('[data-bill^="man-"]');if(!el)return;const form=$('#manual-invoice-form');if(!form)return;
+  if(el.dataset.bill==='man-add'){const rows=form.querySelectorAll('[data-mline]'),last=rows[rows.length-1],keep={};
+    if(last){for(const k of ['day','tractor','trailer','basis'])keep[k]=last.querySelector(`[data-m="${k}"]`).value;}
+    $('#man-lines').insertAdjacentHTML('beforeend',manLine(keep));}
+  if(el.dataset.bill==='man-remove'){if(form.querySelectorAll('[data-mline]').length>1)el.closest('[data-mline]').remove();else toast('An invoice needs at least one line.',true);}
+  manTotals();});
+document.addEventListener('input',event=>{if(event.target.closest?.('#manual-invoice-form'))manTotals();});
+document.addEventListener('change',event=>{const input=event.target,form=input.closest?.('#manual-invoice-form');if(!form)return;
+  if(input.name==='issuer_id'){const issuer=billingData.issuers.find(i=>i.id===Number(input.value));$('#man-iban-box').innerHTML=manAccounts(issuer);form.elements.irpf_pct.value=issuer?.irpf_pct??0;}
+  if(input.name==='client_id'){const c=getLocation(Number(input.value));if(c?.vat_type&&billingData.vat_types[c.vat_type])form.elements.vat_type.value=c.vat_type;}
+  manTotals();});
+async function saveManualInvoice(form){const data=formObject(form);for(const key of Object.keys(data))if(/^(from|to)_id_\d+$/.test(key))delete data[key];
+  data.issuer_id=Number(data.issuer_id);data.client_id=Number(data.client_id)||null;data.lines=manLines(form);
+  if(!data.client_id)throw new Error('Choose the client.');
+  const result=await api('/api/invoice-manual',data);$('#modal').close();billingTab='done';await loadBilling();toast(result.message);window.open('/api/invoice.pdf?id='+result.id,'_blank','noopener');}

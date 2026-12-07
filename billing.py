@@ -538,10 +538,41 @@ def create_invoice(db, data, user=""):
         raise ValueError("An invoice has one client and one half month (1–15 or 16 to the end)"
                          + (", and one loading point for this client." if lines[0]["by_loading"] else "."))
     client_id, period, issuer_id, _ = keys.pop()
-    month = period[:7]
     plates = sorted({l["plate"] for l in lines if l["plate"]})
     trucks = {l["truck_id"] for l in lines}
     truck_id = trucks.pop() if len(trucks) == 1 else None
+    # Indexación only on the trips ticked for it (by default the routes of the client that had it last time).
+    if isinstance(data.get("index_ids"), list):
+        chosen = {int(value) for value in data["index_ids"]}
+        for line in lines:
+            line["indexed"] = line["order_id"] in chosen
+    edits = data.get("edits") if isinstance(data.get("edits"), dict) else {}
+    printed = [_edited({k: line[k] for k in ("number", "day", "from", "to", "reference", "unload_reference", "km", "material",
+                                             "weight_kg", "basis", "rate", "amount", "amount_manual", "plate", "vehicles",
+                                             "indexed")},
+                       {**line["edits"], **(edits.get(str(line["order_id"])) or {})})
+               for line in lines]
+    invoice_id, number_text, total, index_pct = _issue(db, data, user, issuer_id, client_id, period, plates, truck_id, printed)
+    db.execute(f"UPDATE orders SET invoice_id=? WHERE id IN ({','.join('?' * len(ids))})", (invoice_id, *ids))
+    if index_pct:
+        # The client's next invoice offers indexación again on the same routes.
+        routes = {}
+        for line in lines:
+            key = (client_id, line["loading_id"], line["unloading_id"])
+            routes[key] = routes.get(key, False) or line["indexed"]
+        for (client, start, end), indexed in routes.items():
+            db.execute("INSERT INTO route_index (client_id, from_id, to_id, indexed) VALUES (?,?,?,?) "
+                       "ON CONFLICT (client_id, from_id, to_id) DO UPDATE SET indexed=excluded.indexed",
+                       (client, start, end, int(indexed)))
+    return {"id": invoice_id, "number": number_text,
+            "message": f"Invoice {number_text} made: {len(lines)} trip{'s' if len(lines) > 1 else ''}, total {total:.2f} €."}
+
+
+def _issue(db, data, user, issuer_id, client_id, period, plates, truck_id, printed, manual=False):
+    """Number, taxes and stored copy of an invoice whose lines are ready (printed). Returns (id, number, total, index %).
+    A manual invoice has no indexación and leaves the client's remembered indexación as it was."""
+    all_issuers = issuers(db)
+    month = period[:7]
     issuer, own = _issuer(db, issuer_id), next(i for i in all_issuers if i["own"])
     client = item(db, "locations", client_id)
     if not issuer["nif"] or not issuer["address"] or not issuer["city"]:
@@ -570,17 +601,12 @@ def create_invoice(db, data, user=""):
         vat_type, vat_note = None, ""
         iva_pct = number(data, "iva_pct", issuer["iva_pct"], 0, 30)
     irpf_pct = number(data, "irpf_pct", issuer["irpf_pct"], 0, 30)
-    index_pct = number(data, "index_pct", client.get("index_pct") or 0, -50, 100)
+    index_pct = 0 if manual else number(data, "index_pct", client.get("index_pct") or 0, -50, 100)
     year = issue_day[:4]
     seq = _next_seq(db, issuer, year)
     number_text = invoice_number(issuer["series"], seq, year)
-    trips = _money(sum(line["amount"] for line in lines))
-    # Indexación only on the trips ticked for it (by default the routes of the client that had it last time).
-    if isinstance(data.get("index_ids"), list):
-        chosen = {int(value) for value in data["index_ids"]}
-        for line in lines:
-            line["indexed"] = line["order_id"] in chosen
-    indexed_trips = _money(sum(line["amount"] for line in lines if line["indexed"]))
+    trips = _money(sum(line["amount"] for line in printed))
+    indexed_trips = _money(sum(line["amount"] for line in printed if line["indexed"]))
     index_amount = _money(indexed_trips * index_pct / 100)
     base = _money(trips + index_amount)
     iva, irpf = _money(base * iva_pct / 100), _money(base * irpf_pct / 100)
@@ -602,12 +628,6 @@ def create_invoice(db, data, user=""):
     if not issuer["own"]:
         issuer_data["on_behalf_by"] = {"name": own["name"], "nif": own["nif"]}
     client_data = {k: client.get(k) or "" for k in ("company", "nif", "address", "postal_code", "city", "country")}
-    edits = data.get("edits") if isinstance(data.get("edits"), dict) else {}
-    printed = [_edited({k: line[k] for k in ("number", "day", "from", "to", "reference", "unload_reference", "km", "material",
-                                             "weight_kg", "basis", "rate", "amount", "amount_manual", "plate", "vehicles",
-                                             "indexed")},
-                       {**line["edits"], **(edits.get(str(line["order_id"])) or {})})
-               for line in lines]
     printed.sort(key=lambda l: (l["day"], l["number"]))
     cursor = db.execute(
         "INSERT INTO invoices (issuer_id, series, year, seq, number, issue_date, month, client_id, client, truck_id, plate, "
@@ -617,23 +637,68 @@ def create_invoice(db, data, user=""):
          ", ".join(plates), base, iva_pct, iva, irpf_pct, irpf, total, text(data, "notes", False, 500), json.dumps(printed),
          json.dumps(issuer_data), json.dumps(client_data), stamp(datetime.now(UTC)), user, due_day, period,
          index_pct, index_amount, vat_type, vat_note))
-    invoice_id = cursor.lastrowid
     # The client's next invoice offers the same IVA (e.g. 0% for a client in another EU country).
-    db.execute("UPDATE locations SET vat_pct=?, index_pct=?, vat_type=COALESCE(?, vat_type), bank_iban=COALESCE(?, bank_iban) WHERE id=?",
-               (iva_pct, index_pct, vat_type, account["iban"] if account else None, client_id))
-    db.execute(f"UPDATE orders SET invoice_id=? WHERE id IN ({','.join('?' * len(ids))})", (invoice_id, *ids))
-    if index_pct:
-        # The client's next invoice offers indexación again on the same routes.
-        routes = {}
-        for line in lines:
-            key = (client_id, line["loading_id"], line["unloading_id"])
-            routes[key] = routes.get(key, False) or line["indexed"]
-        for (client, start, end), indexed in routes.items():
-            db.execute("INSERT INTO route_index (client_id, from_id, to_id, indexed) VALUES (?,?,?,?) "
-                       "ON CONFLICT (client_id, from_id, to_id) DO UPDATE SET indexed=excluded.indexed",
-                       (client, start, end, int(indexed)))
+    db.execute("UPDATE locations SET vat_pct=?, index_pct=COALESCE(?, index_pct), vat_type=COALESCE(?, vat_type), "
+               "bank_iban=COALESCE(?, bank_iban) WHERE id=?",
+               (iva_pct, None if manual else index_pct, vat_type, account["iban"] if account else None, client_id))
+    return cursor.lastrowid, number_text, total, index_pct
+
+
+MANUAL_BASES = ("trip", "loading_t")  # € per trip, or € per tonne (weight on the line)
+MAX_MANUAL_LINES = 60
+
+
+def create_manual_invoice(db, data, user=""):
+    """An invoice typed by hand (trips that are not in the app, or extra services): client, issuer and its lines.
+    No order is created or linked: Daily planning, Analytics and Driver pay do not change."""
+    client = item(db, "locations", data.get("client_id"))
+    all_issuers = issuers(db)
+    issuer_id = data.get("issuer_id") or next(i for i in all_issuers if i["own"])["id"]
+    issuer = _issuer(db, issuer_id)
+    raw = data.get("lines")
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("Add at least one line.")
+    if len(raw) > MAX_MANUAL_LINES:
+        raise ValueError(f"At most {MAX_MANUAL_LINES} lines on one invoice.")
+    clean = lambda value, limit: " ".join(str(value or "").split())[:limit]
+    place = lambda line, key: (lambda loc: f"{loc['company']} ({loc['city']})" if loc else "")(
+        item(db, "locations", line[key + "_id"]) if line.get(key + "_id") else None) or clean(line.get(key), 200)
+    printed = []
+    for n, line in enumerate(raw, 1):
+        if not isinstance(line, dict):
+            raise ValueError(f"Line {n}: not valid.")
+        try:
+            day = date.fromisoformat(str(line.get("day") or "")[:10]).isoformat()
+        except ValueError:
+            raise ValueError(f"Line {n}: choose the date.") from None
+        start, end = place(line, "from"), place(line, "to")
+        if not start or not end:
+            raise ValueError(f"Line {n}: choose the loading and the unloading.")
+        basis = line.get("basis") or "trip"
+        if basis not in MANUAL_BASES:
+            raise ValueError(f"Line {n}: choose how the price is calculated.")
+        rate = number(line, "rate", None, 0, 100000)
+        if rate is None or rate <= 0:
+            raise ValueError(f"Line {n}: the price must be more than 0 €.")
+        weight = number(line, "weight_kg", None, 0, 100000) if line.get("weight_kg") not in (None, "") else None
+        if basis == "loading_t":
+            if not weight:
+                raise ValueError(f"Line {n}: enter the weight (kg) for a price per tonne.")
+            amount = _money(weight / 1000 * rate)
+        else:
+            amount = _money(rate)
+        tractor, trailer = registration(clean(line.get("tractor"), 80)), clean(line.get("trailer"), 80)
+        printed.append({"number": clean(line.get("number"), 40), "day": day, "from": start, "to": end,
+                        "reference": clean(line.get("reference"), 80), "unload_reference": clean(line.get("unload_reference"), 80),
+                        "km": None, "material": clean(line.get("material"), 200), "weight_kg": weight, "basis": basis,
+                        "rate": rate, "amount": amount, "amount_manual": None, "plate": tractor,
+                        "vehicles": " / ".join(p for p in (tractor, trailer) if p), "indexed": False})
+    period = _period(min(l["day"] for l in printed))
+    plates = sorted({l["plate"] for l in printed if l["plate"]})
+    invoice_id, number_text, total, _ = _issue(db, data, user, issuer["id"], client["id"], period, plates, None, printed,
+                                               manual=True)
     return {"id": invoice_id, "number": number_text,
-            "message": f"Invoice {number_text} made: {len(lines)} trip{'s' if len(lines) > 1 else ''}, total {total:.2f} €."}
+            "message": f"Invoice {number_text} made by hand: {len(printed)} line{'s' if len(printed) > 1 else ''}, total {total:.2f} €."}
 
 
 def _edited(row, edit):

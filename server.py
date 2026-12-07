@@ -749,6 +749,8 @@ class Handler(BaseHTTPRequestHandler):
                     result = billing.save_issuer(db,data)
                 elif path == "/api/invoice-create":
                     result = billing.create_invoice(db,data,self.auth.user(self.headers.get("Cookie")) or "")
+                elif path == "/api/invoice-manual":
+                    result = billing.create_manual_invoice(db,data,self.auth.user(self.headers.get("Cookie")) or "")
                 elif path == "/api/pay":
                     result = pay.month_state(db,data)
                 elif path == "/api/pay-profile":
