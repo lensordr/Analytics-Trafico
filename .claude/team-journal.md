@@ -2,7 +2,12 @@
 
 Kept by the manager. Newest first. Each entry: date · team(s) · task · result · open items.
 
-## 2026-12-07 · manager · All of Analytics = invoiced trips only (not committed yet)
+## 2026-12-07 · manager · Analytics counts trips on their loading day, like the invoices (not committed yet)
+- analytics.js loadingDay (confirmed first Loading done_at, else pickup_at) replaces deliveryDay in filter, grouping, sort;
+  filters "Loading from / through". Cause: 8 trips loaded 23–30 Nov, unloaded 1–2 Dec (12,530.11 €) showed in December.
+- Live copy: Nov 282 invoiced trips, 152,053.08 € (= all invoices with trips), Dec 0. 108 tests OK.
+
+## 2026-12-07 · manager · All of Analytics = invoiced trips only — committed and pushed (user OK)
 - analytics.js analyticsOrders = analyticsMatching (filters) ∩ invoice_id: cards, tractor table (only tractors with invoiced
   trips; Completed column and Status filter removed), history. Notice: "N delivered trips … not invoiced yet".
 - Live copy Nov: 274 invoiced trips, 20 tractors, 139,522.97 €, 10 not invoiced. 108 tests OK.
