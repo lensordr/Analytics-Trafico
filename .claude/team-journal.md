@@ -2,7 +2,12 @@
 
 Kept by the manager. Newest first. Each entry: date · team(s) · task · result · open items.
 
-## 2026-12-07 · manager · Analytics money only from issued invoices (not committed yet)
+## 2026-12-07 · manager · All of Analytics = invoiced trips only (not committed yet)
+- analytics.js analyticsOrders = analyticsMatching (filters) ∩ invoice_id: cards, tractor table (only tractors with invoiced
+  trips; Completed column and Status filter removed), history. Notice: "N delivered trips … not invoiced yet".
+- Live copy Nov: 274 invoiced trips, 20 tractors, 139,522.97 €, 10 not invoiced. 108 tests OK.
+
+## 2026-12-07 · manager · Analytics money only from issued invoices — committed and pushed (user OK)
 - billing.invoiced_amounts: each invoiced trip = invoice base (no IVA, indexación + edits included) shared over its trips
   by their own prices; dispatcher state orders get billed_eur. analytics.js invoicedAmount: cards, tractor table and
   history €/km use only that; "N trips not invoiced yet". Manual invoices (no trips) not counted.
