@@ -282,6 +282,10 @@ class Handler(BaseHTTPRequestHandler):
     def dispatcher_state(self):
         with connect(self.server.database) as db:
             state = {key:rows(db,key) for key in ("drivers","trucks","trailers","locations","orders")}
+            # Analytics counts money only from issued invoices: each invoiced trip's share of its invoice base.
+            billed = billing.invoiced_amounts(db)
+            for order in state["orders"]:
+                order["billed_eur"] = billed.get(order["id"])
             state["itv"] = rows(db,"itv_vehicles")
             state["materials"] = rows(db,"materials")
             state["tariffs"] = rows(db,"tariffs")

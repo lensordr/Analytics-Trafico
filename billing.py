@@ -725,6 +725,25 @@ def _edited(row, edit):
     return row
 
 
+def invoiced_amounts(db):
+    """What each invoiced trip was billed, without IVA: the invoice base (indexación and edits included) shared over
+    its trips in proportion to their own prices (equally when none has one). Manual invoices have no trips."""
+    by_invoice = {}
+    for row in db.execute("SELECT o.id, o.invoice_id, o.bill_amount, o.bill_rate, o.rate, o.rate_basis, o.bill_weight_kg, "
+                          "o.price_eur, i.base FROM orders o JOIN invoices i ON i.id=o.invoice_id"):
+        weight = line_amount({"price_eur": row["price_eur"], "amount_manual": row["bill_amount"],
+                              "rate": row["bill_rate"] if row["bill_rate"] is not None else row["rate"],
+                              "basis": row["rate_basis"] or "", "weight_kg": row["bill_weight_kg"]}) or 0
+        by_invoice.setdefault(row["invoice_id"], {"base": row["base"], "orders": []})["orders"].append((row["id"], weight))
+    result = {}
+    for invoice in by_invoice.values():
+        total = sum(weight for _, weight in invoice["orders"])
+        for order_id, weight in invoice["orders"]:
+            share = weight / total if total > 0 else 1 / len(invoice["orders"])
+            result[order_id] = _money(invoice["base"] * share)
+    return result
+
+
 def cancel_invoice(db, data, user=""):
     """Cancel an invoice: it is deleted, its trips go back to Pending and its number is free for the next invoice."""
     row = _invoice(db, data.get("id"))

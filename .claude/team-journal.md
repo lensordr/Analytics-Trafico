@@ -2,7 +2,13 @@
 
 Kept by the manager. Newest first. Each entry: date · team(s) · task · result · open items.
 
-## 2026-12-07 · manager · Manual invoice in Billing (not committed yet)
+## 2026-12-07 · manager · Analytics money only from issued invoices (not committed yet)
+- billing.invoiced_amounts: each invoiced trip = invoice base (no IVA, indexación + edits included) shared over its trips
+  by their own prices; dispatcher state orders get billed_eur. analytics.js invoicedAmount: cards, tractor table and
+  history €/km use only that; "N trips not invoiced yet". Manual invoices (no trips) not counted.
+- Live copy: 42 invoices with trips, shares = base on each; Nov 284 trips, 139,522.97 € invoiced, 10 not yet. 108 tests OK.
+
+## 2026-12-07 · manager · Manual invoice in Billing — committed and pushed (user OK)
 - billing._issue: shared tail of create_invoice (checks, dates, IVA, number, totals, insert, client memory); create_invoice
   behaviour unchanged. billing.create_manual_invoice + /api/invoice-manual: client, issuer, typed lines (day, loading /
   unloading place, tractor, trailer, OC, refs, material, € per trip or € per tonne with weight). No order created or

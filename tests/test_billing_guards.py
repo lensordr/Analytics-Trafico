@@ -109,6 +109,21 @@ class BillingGuardTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT base FROM invoices WHERE id=?", (made["id"],)).fetchone()[0], 260.07)
 
 
+    def test_analytics_money_is_the_invoice_base_shared_over_its_trips(self):
+        with connect(self.database) as db:
+            first = self.order(db, "07", rate=900)
+            second = self.order(db, "08", rate=300)
+            waiting = self.order(db, "09", rate=500)
+            made = billing.create_invoice(db, {"order_ids": [first, second], "iva_pct": 21, "index_pct": 10,
+                                               "index_ids": [first, second]})
+            base = db.execute("SELECT base FROM invoices WHERE id=?", (made["id"],)).fetchone()[0]
+            self.assertEqual(base, 1320.0)  # 1,200 + 10 % indexación, IVA left out
+            billed = billing.invoiced_amounts(db)
+            self.assertEqual((billed[first], billed[second]), (990.0, 330.0))
+            self.assertNotIn(waiting, billed)  # delivered, not invoiced: no money in Analytics
+            billing.cancel_invoice(db, {"id": made["id"]})
+            self.assertEqual(billing.invoiced_amounts(db), {})
+
     def test_manual_invoice_has_typed_lines_and_no_trip(self):
         with connect(self.database) as db:
             db.execute("UPDATE locations SET index_pct=3 WHERE id=?", (self.a,))
