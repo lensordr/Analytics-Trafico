@@ -313,7 +313,8 @@ def _merge_load_orders(db, lines):
                             round(first["oc_km"]) if first["oc_km"] is not None else round(sum(l["km"] or 0 for l in parts))),
                     vehicles=" · ".join(dict.fromkeys(l["vehicles"] for l in parts if l["vehicles"])),
                     parts=[p for l in parts for p in l["parts"]],
-                    invoice_id=next((l["invoice_id"] for l in parts if l["invoice_id"]), None))
+                    invoice_id=next((l["invoice_id"] for l in parts if l["invoice_id"]), None),
+                    notes=" · ".join(dict.fromkeys(l["notes"] for l in parts if l["notes"])))
         for key in ("weight_kg", "amount_manual", "material"):
             line[key] = next((l[key] for l in parts if l[key] not in (None, "")), first[key])
         line["amount"] = line_amount(line)
@@ -329,6 +330,16 @@ def _merge_load_orders(db, lines):
                            ("; " if waiting and billed else "") + (f"{', '.join(billed)} already invoiced" if billed else "")
         merged.append(line)
     return merged
+
+
+def _office_notes(text):
+    """The notes the office typed on an order, without the automatic ones (Witruck import, "Next load after …")."""
+    keep = []
+    for part in str(text or "").splitlines():
+        part = re.sub(r"\s*·?\s*Next load after \S+", "", part).strip(" ·")
+        if part and not part.startswith("Witruck ruta "):
+            keep.append(" ".join(part.split()))
+    return " · ".join(keep)
 
 
 def _lines(db, where, args=(), merge=True):
@@ -384,7 +395,9 @@ def _lines(db, where, args=(), merge=True):
                 "status": o["status"], "oc": load_order_of(o), "unloading_id": o["unloading_id"],
                 "indexed": bool(o["bill_indexed"]) if o.get("bill_indexed") is not None
                            else (o["client_id"], o["loading_id"], o["unloading_id"]) not in no_index,
-                "edits": _json_dict(o.get("bill_edits"))}
+                "edits": _json_dict(o.get("bill_edits")),
+                # The order's notes, shown in Billing under the route (never printed on the invoice).
+                "notes": _office_notes(o.get("notes"))}
         tractors, trailers = [line["plate"]], [registration(o["trailer"])]
         for change in changes.get(o["id"], []):
             if change["kind"] == "Tractor change" and change["truck_id"]:

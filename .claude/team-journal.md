@@ -2,7 +2,12 @@
 
 Kept by the manager. Newest first. Each entry: date · team(s) · task · result · open items.
 
-## 2026-12-09 · manager · Manual invoice without a route (client only) (not committed yet)
+## 2026-12-09 · manager · Order notes in Billing under the route (not committed yet)
+- billing._lines: line.notes = billing._office_notes(orders.notes): typed notes only (drops "Witruck ruta …" import notes and
+  "Next load after …"); merged OC joins its routes' notes. Not in the printed lines, so never on the PDF.
+- billing.js: 📝 note under the route (.bill-notes). Live copy: only 16151 "Hay que cobrarla con extra". 108 tests OK.
+
+## 2026-12-09 · manager · Manual invoice without a route (client only) — committed and pushed (user OK)
 - create_manual_invoice: loading / unloading optional; a line without route needs the concept (material field). PDF line
   title = "Transporte A → B", or the concept when there is no route. Client NIF/address come from the client card as before.
 - billing.js labels "Loading (optional)", "Concept / material (needed without a route)". test_billing_guards updated; 108 OK.
