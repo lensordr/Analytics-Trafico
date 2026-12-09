@@ -447,7 +447,99 @@ def billing_state(db, data=None):
     for invoice in invoices:
         invoice["period_label"] = period_label(invoice["period"]) if invoice.get("period") else ""
     return {"vat_types": VAT_TYPES, "issuers": all_issuers, "pending": sorted(groups.values(), key=lambda g: (g["period"], g["client"].casefold(), g["issuer_id"], g["loading"])),
-            "invoices": invoices}
+            "invoices": invoices, "penalties": penalty_groups(db, all_issuers)}
+
+
+def penalty_count(notes):
+    """Penalizaciones written in an order's notes: "4 penalizaciones" → 4 (several mentions add up); the word alone → 1."""
+    text = str(notes or "")
+    found = [int(n) for n in re.findall(r"(\d+)\s*(?:x\s*)?penalizaci", text, re.IGNORECASE)]
+    if found:
+        return min(sum(found), 999)
+    return 1 if re.search(r"penalizaci", text, re.IGNORECASE) else 0
+
+
+def _penalty_lines(db, where="1=1", args=()):
+    """Delivered trips with penalizaciones not invoiced yet (count typed in Billing, else read from the notes)."""
+    rows = {r["id"]: r for r in db.execute(
+        "SELECT o.id, o.notes, o.bill_penalties, c.penalty_eur FROM orders o LEFT JOIN locations c ON c.id=o.client_id "
+        "WHERE o.status='Completed' AND o.penalty_invoice_id IS NULL AND (o.bill_penalties>0 OR "
+        f"(o.bill_penalties IS NULL AND LOWER(o.notes) LIKE '%penaliz%')) AND ({where})", args)}
+    if not rows:
+        return []
+    lines = []
+    for line in _lines(db, f"o.id IN ({','.join('?' * len(rows))})", list(rows), merge=False):
+        row = rows[line["order_id"]]
+        count = row["bill_penalties"] if row["bill_penalties"] is not None else penalty_count(row["notes"])
+        if count <= 0:
+            continue
+        price = row["penalty_eur"] if row["penalty_eur"] and row["penalty_eur"] > 0 else None
+        lines.append({**line, "count": count, "count_typed": row["bill_penalties"] is not None,
+                      "from_notes": penalty_count(row["notes"]), "price": price,
+                      "amount": _money(count * price) if price else None})
+    return lines
+
+
+def penalty_groups(db, all_issuers=None):
+    """Penalizaciones to invoice, one block per client (and issuer)."""
+    all_issuers = all_issuers or issuers(db)
+    groups = {}
+    for line in _penalty_lines(db):
+        issuer = _issuer_for(line["carrier"], all_issuers)
+        key = (line["client_id"] or 0, issuer["id"])
+        group = groups.setdefault(key, {"key": "p_" + "_".join(map(str, key)), "client_id": line["client_id"],
+                                        "client": line["client"], "issuer_id": issuer["id"], "price": line["price"],
+                                        "vat_type": line["client_vat"][0], "lines": []})
+        group["lines"].append(line)
+    for group in groups.values():
+        group["lines"].sort(key=lambda l: (l["day"], l["number"]))
+        group["count"] = sum(l["count"] for l in group["lines"])
+        group["base"] = _money(sum(l["amount"] or 0 for l in group["lines"]))
+    return sorted(groups.values(), key=lambda g: g["client"].casefold())
+
+
+def save_penalties(db, data):
+    """The number of penalizaciones of a trip, typed in Billing (empty = read from the notes again)."""
+    order = item(db, "orders", data.get("order_id"))
+    if order["penalty_invoice_id"]:
+        raise ValueError(f"{order['number']}: its penalizaciones are already invoiced. Cancel that invoice to change them.")
+    count = None if data.get("count") in (None, "") else int(number(data, "count", 0, 0, 999))
+    db.execute("UPDATE orders SET bill_penalties=? WHERE id=?", (count, order["id"]))
+    return {"message": f"{order['number']}: " + ("penalizaciones from the notes." if count is None else f"{count} penalizaciones.")}
+
+
+def create_penalty_invoice(db, data, user=""):
+    """The separate invoice of a client's penalizaciones: one line per trip, count × the client's price per penalización."""
+    client = item(db, "locations", data.get("client_id"))
+    try:
+        ids = sorted({int(value) for value in data.get("order_ids") or []})
+    except (TypeError, ValueError):
+        ids = []
+    if not ids:
+        raise ValueError("Choose the trips with penalizaciones.")
+    lines = _penalty_lines(db, f"o.id IN ({','.join('?' * len(ids))})", ids)
+    if len(lines) != len(ids):
+        raise ValueError("A trip has no penalizaciones to invoice any more. Refresh and try again.")
+    all_issuers = issuers(db)
+    keys = {(l["client_id"], _issuer_for(l["carrier"], all_issuers)["id"]) for l in lines}
+    if keys != {(client["id"], _issuer_for(lines[0]["carrier"], all_issuers)["id"])}:
+        raise ValueError("A penalizaciones invoice has one client and one issuer.")
+    price = client.get("penalty_eur")
+    if not price or price <= 0:
+        raise ValueError(f"Set the price per penalización of {client['company']} first.")
+    issuer_id = keys.pop()[1]
+    printed = [{"number": l["number"], "day": l["day"], "from": l["from"], "to": l["to"], "reference": l["reference"],
+                "unload_reference": l["unload_reference"], "km": None, "material": "", "weight_kg": None,
+                "basis": "penalty", "rate": price, "amount": _money(l["count"] * price), "amount_manual": None,
+                "plate": l["plate"], "vehicles": l["vehicles"], "indexed": False, "penalties": l["count"]} for l in lines]
+    period = _period(min(l["day"] for l in printed))
+    plates = sorted({l["plate"] for l in printed if l["plate"]})
+    invoice_id, number_text, total, _ = _issue(db, data, user, issuer_id, client["id"], period, plates, None, printed,
+                                               manual=True)
+    db.execute(f"UPDATE orders SET penalty_invoice_id=? WHERE id IN ({','.join('?' * len(ids))})", (invoice_id, *ids))
+    count = sum(l["count"] for l in lines)
+    return {"id": invoice_id, "number": number_text,
+            "message": f"Invoice {number_text} made: {count} penalizaci{'ones' if count > 1 else 'ón'}, total {total:.2f} €."}
 
 
 def move_client(db, data):
@@ -472,6 +564,12 @@ def move_client(db, data):
 def set_client_billing(db, data):
     """A client's invoicing choice: one invoice per loading point (e.g. a client with several sites) or all together."""
     client = item(db, "locations", data.get("client_id"))
+    if "penalty_eur" in data:
+        price = None if data["penalty_eur"] in (None, "") else number(data, "penalty_eur", None, 0, 100000)
+        if price is not None and _money(price) <= 0:
+            raise ValueError("The price per penalización must be more than 0 € (leave it empty for none).")
+        db.execute("UPDATE locations SET penalty_eur=? WHERE id=?", (price, client["id"]))
+        return {"message": f"{client['company']}: " + (f"{price:.2f} € per penalización." if price else "no price per penalización.")}
     if "vat_type" in data:
         if data["vat_type"] not in VAT_TYPES:
             raise ValueError("Choose the IVA type.")
@@ -762,6 +860,7 @@ def cancel_invoice(db, data, user=""):
     """Cancel an invoice: it is deleted, its trips go back to Pending and its number is free for the next invoice."""
     row = _invoice(db, data.get("id"))
     db.execute("UPDATE orders SET invoice_id=NULL WHERE invoice_id=?", (row["id"],))
+    db.execute("UPDATE orders SET penalty_invoice_id=NULL WHERE penalty_invoice_id=?", (row["id"],))
     db.execute("DELETE FROM invoices WHERE id=?", (row["id"],))
     return {"message": f"{row['number']} deleted: its trips are Pending again and the next invoice takes {row['number']}."}
 
@@ -832,7 +931,9 @@ def _money_text(value):
 
 
 def _quantity(line):
-    """Quantity and unit price of a trip line: billed tonnes × €/t, else 1 trip × its total."""
+    """Quantity and unit price of a trip line: billed tonnes × €/t, penalizaciones × price, else 1 trip × its total."""
+    if line.get("penalties"):
+        return str(line["penalties"]), line["rate"]
     if line.get("amount_manual") is None and line.get("basis") in ("loading_t", "unloading_t") and line.get("weight_kg"):
         return f"{_num(line['weight_kg'] / 1000, 3)} t", line["rate"]
     return "1", line["amount"]
@@ -919,6 +1020,9 @@ def invoice_pdf(db, invoice_id):
         route = " → ".join(p for p in (line.get("from"), line.get("to")) if p)
         concept_title = not route and line.get("material")
         title = f"{_day(line['day'])} · " + (f"Transporte {route}" if route else line.get("material") or "Transporte")
+        if line.get("penalties"):
+            title = (f"{_day(line['day'])} · Penalización {line['penalties']} × {_money_text(line['rate'])}"
+                     + (f" · {route}" if route else ""))
         details = " · ".join(p for p in ("" if concept_title else line.get("material"), f"Ref. {line['reference']}" if line.get("reference") else "",
                                          f"Ref. descarga {line['unload_reference']}" if line.get("unload_reference") else "",
                                          ("Tractora " + line["vehicles"].replace(" / ", " · Remolque ")) if line.get("vehicles")

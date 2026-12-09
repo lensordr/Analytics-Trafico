@@ -124,6 +124,35 @@ class BillingGuardTests(unittest.TestCase):
             billing.cancel_invoice(db, {"id": made["id"]})
             self.assertEqual(billing.invoiced_amounts(db), {})
 
+    def test_penalizaciones_from_notes_go_on_their_own_invoice(self):
+        with connect(self.database) as db:
+            first = self.order(db, "07", notes="Esperó 5 h · 4 penalizaciones")
+            second = self.order(db, "08", notes="6 penalizaciones")
+            self.order(db, "09", notes="Normal")
+            groups = billing.billing_state(db)["penalties"]
+            self.assertEqual([(len(g["lines"]), g["count"], g["price"]) for g in groups], [(2, 10, None)])
+            with self.assertRaisesRegex(ValueError, "price per penalización"):
+                billing.create_penalty_invoice(db, {"client_id": self.a, "order_ids": [first, second], "vat_type": "es21"})
+            billing.set_client_billing(db, {"client_id": self.a, "penalty_eur": "138.72"})
+            billing.save_penalties(db, {"order_id": second, "count": "5"})  # corrected in Billing
+            group = billing.penalty_groups(db)[0]
+            self.assertEqual((group["count"], group["base"]), (9, 1248.48))
+            trip = billing.create_invoice(db, {"order_ids": [first, second], "vat_type": "es21"})  # trips: own invoice
+            made = billing.create_penalty_invoice(db, {"client_id": self.a, "order_ids": [first, second], "vat_type": "es21",
+                                                       "irpf_pct": 0})
+            inv = db.execute("SELECT * FROM invoices WHERE id=?", (made["id"],)).fetchone()
+            self.assertEqual((inv["base"], inv["total"], inv["index_amount"]), (1248.48, 1510.66, 0))
+            printed = __import__("json").loads(inv["lines"])
+            self.assertEqual([(l["penalties"], l["amount"]) for l in printed], [(4, 554.88), (5, 693.6)])
+            self.assertEqual(billing._quantity(printed[0]), ("4", 138.72))
+            self.assertIsNotNone(billing.invoice_pdf(db, made["id"])[1])
+            self.assertEqual(billing.penalty_groups(db), [])
+            self.assertEqual(app.item(db, "orders", first)["invoice_id"], trip["id"])  # trip invoice untouched
+            with self.assertRaisesRegex(ValueError, "already invoiced"):
+                billing.save_penalties(db, {"order_id": first, "count": "1"})
+            billing.cancel_invoice(db, {"id": made["id"]})
+            self.assertEqual(billing.penalty_groups(db)[0]["count"], 9)
+
     def test_manual_invoice_has_typed_lines_and_no_trip(self):
         with connect(self.database) as db:
             db.execute("UPDATE locations SET index_pct=3 WHERE id=?", (self.a,))

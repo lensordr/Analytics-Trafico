@@ -2,7 +2,16 @@
 
 Kept by the manager. Newest first. Each entry: date · team(s) · task · result · open items.
 
-## 2026-12-09 · manager · Order notes in Billing under the route (not committed yet)
+## 2026-12-09 · manager · Penalizaciones invoiced apart (not committed yet)
+- User choices: separate invoice; price per penalización on the client (locations.penalty_eur, set in Billing ›
+  Penalizaciones, Ferimet S.L. = 138.72); count read from notes ("4 penalizaciones", several add up, word alone = 1),
+  correctable (orders.bill_penalties; empty = notes again). orders.penalty_invoice_id links the invoice; cancel frees them.
+- billing.penalty_groups / save_penalties / create_penalty_invoice (+ /api/billing-penalty, /api/invoice-penalties),
+  manual=True (no indexación); PDF line "Penalización N × price · route", quantity N. Trip invoice and Analytics untouched.
+- billing.js tab "⚖ Penalizaciones" with price field, count fields, invoice modal. test_billing_guards +1; 109 OK.
+  Live copy: 16157/16158 Ferimet, 10 × 138.72 = 1,387.20 + IVA 10 % (client's type) = 1,525.92; test PDF sent.
+
+## 2026-12-09 · manager · Order notes in Billing under the route — committed and pushed (user OK)
 - billing._lines: line.notes = billing._office_notes(orders.notes): typed notes only (drops "Witruck ruta …" import notes and
   "Next load after …"); merged OC joins its routes' notes. Not in the printed lines, so never on the PDF.
 - billing.js: 📝 note under the route (.bill-notes). Live copy: only 16151 "Hay que cobrarla con extra". 108 tests OK.

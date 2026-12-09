@@ -26,8 +26,8 @@ function billingView(){const head=heading('Billing','Delivered trips are Pending
   if(billingError)return head+`<div class="form-error">${esc(billingError)}</div>`;if(!billingData)return head+'<section class="panel loading">Loading billing…</section>';
   const pending=billingData.pending,trips=pending.reduce((n,g)=>n+g.lines.length,0),live=billingData.invoices.filter(i=>i.status!=='Cancelled');
   const tab=(k,label,n)=>`<button type="button" class="${billingTab===k?'selected':''}" data-bill="tab" data-tab="${k}">${label}${n!=null?` <b>${n}</b>`:''}</button>`;
-  return head+`<div class="view-toggle bill-tabs">${tab('pending','⏳ Pending',trips)}${tab('done','✓ Done · invoices',live.length)}${tab('pay','💶 Driver pay')}${tab('issuers','🏷 Issuers',billingData.issuers.length)}<button type="button" class="bill-manual" data-bill="manual">＋ Manual invoice</button></div>`
-    +(billingTab==='done'?invoicesPanel():billingTab==='issuers'?issuersPanel():billingTab==='pay'?payPanel():pendingPanel());}
+  return head+`<div class="view-toggle bill-tabs">${tab('pending','⏳ Pending',trips)}${tab('done','✓ Done · invoices',live.length)}${tab('penalties','⚖ Penalizaciones',(billingData.penalties||[]).reduce((n,g)=>n+g.lines.length,0))}${tab('pay','💶 Driver pay')}${tab('issuers','🏷 Issuers',billingData.issuers.length)}<button type="button" class="bill-manual" data-bill="manual">＋ Manual invoice</button></div>`
+    +(billingTab==='done'?invoicesPanel():billingTab==='issuers'?issuersPanel():billingTab==='pay'?payPanel():billingTab==='penalties'?penaltiesPanel():pendingPanel());}
 function pendingPanel(){const months=[...new Set(billingData.pending.map(g=>g.month))].sort().reverse(),q=billingQuery.trim().toLowerCase();
   const shown=billingData.pending.filter(g=>(!billingMonth||g.month===billingMonth)&&(!q||billVisible(g).length));
   return `<section class="panel bill-filters"><div class="field"><label for="bill-month">Month</label><select id="bill-month" data-bill-filter="month"><option value="">All months</option>${months.map(m=>`<option value="${m}" ${m===billingMonth?'selected':''}>${monthLabel(m)}</option>`).join('')}</select></div>
@@ -196,3 +196,45 @@ async function saveManualInvoice(form){const data=formObject(form);for(const key
   data.issuer_id=Number(data.issuer_id);data.client_id=Number(data.client_id)||null;data.lines=manLines(form);
   if(!data.client_id)throw new Error('Choose the client.');
   const result=await api('/api/invoice-manual',data);$('#modal').close();billingTab='done';await loadBilling();toast(result.message);window.open('/api/invoice.pdf?id='+result.id,'_blank','noopener');}
+// Penalizaciones: invoiced apart (own invoice per client), count × the client's price per penalización.
+function penaltiesPanel(){const groups=billingData.penalties||[];
+  return `<section class="panel padded"><p class="subtitle">Delivered trips with penalizaciones in their notes (e.g. “4 penalizaciones”) or typed here. They go on a separate invoice: count × the client's price per penalización. The trip's own invoice does not change.</p></section>`
+  +(groups.map(penaltyCard).join('')||`<section class="panel padded"><p class="subtitle">No penalizaciones waiting for an invoice.</p></section>`);}
+function penaltyCard(g){const issuer=issuerOf(g.issuer_id),need=!g.client_id?'Choose the client on the orders first.':!g.price?`Set the price per penalización of ${g.client} first.`:'';
+  return `<section class="panel bill-group pen-group" data-pen-group="${esc(g.key)}"><div class="bill-group-head"><div><h3>${esc(g.client||'No client')} · Penalizaciones</h3>
+  <small><strong>${g.count}</strong> penalizaci${g.count>1?'ones':'ón'} on ${g.lines.length} trip${g.lines.length>1?'s':''} · issued by ${esc(issuer?.name||'?')}</small>
+  ${g.client_id?`<div class="bill-client-opts"><label class="pen-price">Price per penalización € <input type="number" min="0" step="0.01" data-pen-price="${g.client_id}" value="${g.price??''}" placeholder="e.g. 138.72" class="bill-num"></label></div>`:''}</div>
+  <div class="bill-group-total"><strong>${euro(g.base)}</strong><small>before taxes</small></div>
+  <button class="btn primary" data-bill="pen-invoice" data-key="${esc(g.key)}" ${need?'disabled':''} title="${esc(need||'Make the penalizaciones invoice')}">Create invoice</button></div>
+  ${need?`<p class="bill-need">${esc(need)}</p>`:''}
+  <div class="table-wrap"><table class="bill-table"><thead><tr><th>Date</th><th>Trip</th><th class="num">Penalizaciones</th><th class="num">Price</th><th class="num">Total €</th></tr></thead><tbody>
+  ${g.lines.map(l=>`<tr><td>${formatDay(l.day)}<small class="plate">${esc(l.vehicles||l.plate||'')}</small></td>
+  <td><button class="link-button" data-action="order-detail" data-id="${l.order_id}">${esc(l.number)}</button><small>${esc(l.from)} → ${esc(l.to)}</small>${l.notes?`<small class="bill-notes">📝 ${esc(l.notes)}</small>`:''}</td>
+  <td class="num"><input type="number" min="0" max="999" step="1" class="bill-num" data-pen-count="${l.order_id}" value="${l.count}"><small>${l.count_typed?`typed · <button type="button" class="link-button" data-bill="pen-reset" data-id="${l.order_id}">notes say ${l.from_notes}</button>`:'from the notes'}</small></td>
+  <td class="num">${l.price?euro(l.price):'—'}</td><td class="num">${l.amount!=null?euro(l.amount):'—'}</td></tr>`).join('')}</tbody></table></div></section>`;}
+function openPenaltyInvoice(key){const g=(billingData.penalties||[]).find(x=>x.key===key);if(!g)return;const issuer=issuerOf(g.issuer_id),today=dayOf(state.now);
+  showModal(`Penalizaciones · ${g.client}`,`<form id="penalty-invoice-form" data-key="${esc(key)}">${errorBox}
+  <p class="subtitle">${g.count} penalizaci${g.count>1?'ones':'ón'} × ${euro(g.price)} on ${g.lines.length} trip${g.lines.length>1?'s':''}. Issued by ${esc(issuer?.name||'?')}, next number of its series.</p>
+  <div class="form-grid"><div class="field"><label for="pen-date">Invoice date</label><input id="pen-date" name="issue_date" type="date" required value="${today}"></div>
+  <div class="field"><label for="pen-due">Payment date (optional)</label><input id="pen-due" name="due_date" type="date"></div>
+  <div class="field span-2">${manAccounts(issuer)}</div>
+  <div class="field"><label for="pen-iva">IVA</label><select id="pen-iva" name="vat_type">${vatOptions(g.vat_type)}</select></div>
+  <div class="field"><label for="pen-irpf">IRPF retention %</label><input id="pen-irpf" name="irpf_pct" type="number" min="0" max="30" step="0.01" value="${issuer?.irpf_pct??0}"></div>
+  <div class="field span-2"><label for="pen-notes">Note on the invoice (optional)</label><input id="pen-notes" name="notes" maxlength="500"></div></div>
+  <div class="bill-totals" id="pen-totals"></div>
+  <div class="form-actions"><button type="button" class="btn" data-action="close">Cancel</button><button type="submit" class="btn primary">Create invoice</button></div></form>`,'BILLING');penTotals();}
+function penTotals(){const form=$('#penalty-invoice-form');if(!form)return;const g=billingData.penalties.find(x=>x.key===form.dataset.key),base=g.base,vat=billingData.vat_types[form.elements.vat_type.value],
+  iva=billMoney(base*vat.pct/100),irpf=billMoney(base*Number(form.elements.irpf_pct.value||0)/100);
+  $('#pen-totals').innerHTML=`<div><span>Base</span><strong>${euro(base)}</strong></div><div><span>IVA ${vat.pct}%</span><strong>${euro(iva)}</strong></div>${irpf?`<div><span>IRPF</span><strong>−${euro(irpf)}</strong></div>`:''}<div class="grand"><span>Total</span><strong>${euro(billMoney(base+iva-irpf))}</strong></div>`;}
+document.addEventListener('input',event=>{if(event.target.closest?.('#penalty-invoice-form'))penTotals();});
+document.addEventListener('change',async event=>{const input=event.target;if(input.closest?.('#penalty-invoice-form')){penTotals();return;}
+  try{if(input.dataset?.penPrice){const r=await api('/api/billing-client',{client_id:Number(input.dataset.penPrice),penalty_eur:input.value});await loadBilling();toast(r.message);}
+    else if(input.dataset?.penCount){const r=await api('/api/billing-penalty',{order_id:Number(input.dataset.penCount),count:input.value});await loadBilling();toast(r.message);}}
+  catch(error){toast(error.message,true);await loadBilling();}});
+document.addEventListener('click',async event=>{const el=event.target.closest?.('[data-bill="pen-invoice"],[data-bill="pen-reset"]');if(!el)return;
+  try{if(el.dataset.bill==='pen-invoice')openPenaltyInvoice(el.dataset.key);else{const r=await api('/api/billing-penalty',{order_id:Number(el.dataset.id),count:''});await loadBilling();toast(r.message);}}catch(error){toast(error.message,true);}});
+document.addEventListener('submit',async event=>{const form=event.target;if(form.getAttribute?.('id')!=='penalty-invoice-form')return;event.preventDefault();if(form._busy)return;form._busy=true;const button=$('[type=submit]',form);
+  try{if(button)button.disabled=true;const g=billingData.penalties.find(x=>x.key===form.dataset.key);
+    const result=await api('/api/invoice-penalties',{...formObject(form),client_id:g.client_id,issuer_id:g.issuer_id,order_ids:g.lines.map(l=>l.order_id)});
+    $('#modal').close();billingTab='done';await loadBilling();toast(result.message);window.open('/api/invoice.pdf?id='+result.id,'_blank','noopener');}
+  catch(error){showError(form,error);}finally{form._busy=false;if(button)button.disabled=false;}});

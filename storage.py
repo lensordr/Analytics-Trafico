@@ -524,7 +524,11 @@ def initialize(target):
                                     ("orders", "load_order", "TEXT"),
                                     # Km the client is invoiced: Witruck's OC distance; the loading → unloading km
                                     # without the detours by the base (calculated once).
-                                    ("orders", "oc_km", "REAL"), ("orders", "direct_km", "REAL")):
+                                    ("orders", "oc_km", "REAL"), ("orders", "direct_km", "REAL"),
+                                    # Penalizaciones, invoiced apart: the client's price per penalización, the count
+                                    # typed in Billing (else read from the notes) and the invoice that billed them.
+                                    ("locations", "penalty_eur", "REAL"), ("orders", "bill_penalties", "INTEGER"),
+                                    ("orders", "penalty_invoice_id", "INTEGER")):
             if column not in {row["name"].lower() for row in db.execute(f"PRAGMA table_info({table})")}:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
                 added.add(column)
