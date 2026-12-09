@@ -151,10 +151,10 @@ function manAccounts(issuer){return issuer?.accounts?.length?`<label for="man-ib
 function manLine(v={}){const n=manLineSeq++,f=(label,key,attrs='')=>`<div class="field"><label>${label}</label><input data-m="${key}" value="${esc(v[key]??'')}" ${attrs}></div>`;
   return `<div class="man-line" data-mline="${n}"><div class="man-line-head"><strong>Line</strong><button type="button" class="link-button" data-bill="man-remove">✕ Remove</button></div><div class="man-grid">
   ${f('Date','day','type="date" required')}${f('Trip / OC (optional)','number','maxlength="40"')}
-  <div class="span-2 man-places">${locationPicker('Loading','from_id_'+n,v.from_id||'',{placeholder:'Search loading place…'})}${locationPicker('Unloading','to_id_'+n,v.to_id||'',{placeholder:'Search unloading place…'})}</div>
+  <div class="span-2 man-places">${locationPicker('Loading (optional)','from_id_'+n,v.from_id||'',{placeholder:'Search loading place…'})}${locationPicker('Unloading (optional)','to_id_'+n,v.to_id||'',{placeholder:'Search unloading place…'})}</div>
   ${f('Tractor','tractor','list="man-trucks" maxlength="80" autocomplete="off"')}${f('Trailer','trailer','list="man-trailers" maxlength="80" autocomplete="off"')}
   ${f('Loading ref. (optional)','reference','maxlength="80"')}${f('Unloading ref. (optional)','unload_reference','maxlength="80"')}
-  ${f('Material (optional)','material','maxlength="200"')}<div class="field"><label>Price calculated</label><select data-m="basis">${MAN_BASES.map(([k,l])=>`<option value="${k}" ${v.basis===k?'selected':''}>${l}</option>`).join('')}</select></div>
+  ${f('Concept / material (needed without a route)','material','maxlength="200" placeholder="e.g. Transporte de chatarra"')}<div class="field"><label>Price calculated</label><select data-m="basis">${MAN_BASES.map(([k,l])=>`<option value="${k}" ${v.basis===k?'selected':''}>${l}</option>`).join('')}</select></div>
   ${f('Weight (kg)','weight_kg','type="number" min="0" max="100000" step="1"')}${f('Price (€)','rate','type="number" min="0" max="100000" step="0.01" required')}
   <div class="field"><label>Amount</label><div class="price-total" data-m-amount>—</div></div></div></div>`;}
 function manLineAmount(row){const g=k=>row.querySelector(`[data-m="${k}"]`)?.value,rate=Number(g('rate')||0);

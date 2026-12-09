@@ -2,7 +2,13 @@
 
 Kept by the manager. Newest first. Each entry: date · team(s) · task · result · open items.
 
-## 2026-12-07 · manager · Analytics counts trips on their loading day, like the invoices (not committed yet)
+## 2026-12-09 · manager · Manual invoice without a route (client only) (not committed yet)
+- create_manual_invoice: loading / unloading optional; a line without route needs the concept (material field). PDF line
+  title = "Transporte A → B", or the concept when there is no route. Client NIF/address come from the client card as before.
+- billing.js labels "Loading (optional)", "Concept / material (needed without a route)". test_billing_guards updated; 108 OK.
+- Live copy: Ferimet S.L. (id 74, the only Ferimet with NIF) V-626 test PDF sent to the user.
+
+## 2026-12-07 · manager · Analytics counts trips on their loading day, like the invoices — committed and pushed (user OK)
 - analytics.js loadingDay (confirmed first Loading done_at, else pickup_at) replaces deliveryDay in filter, grouping, sort;
   filters "Loading from / through". Cause: 8 trips loaded 23–30 Nov, unloaded 1–2 Dec (12,530.11 €) showed in December.
 - Live copy: Nov 282 invoiced trips, 152,053.08 € (= all invoices with trips), Dec 0. 108 tests OK.

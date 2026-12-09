@@ -130,7 +130,7 @@ class BillingGuardTests(unittest.TestCase):
             order = self.order(db)
             line = {"day": "2030-01-20", "from_id": self.a, "to_id": self.b, "tractor": "TEST-001 (NICK)", "trailer": "TR-9",
                     "basis": "trip", "rate": "500", "reference": "R1"}
-            for bad in ({"rate": "0"}, {"day": ""}, {"to_id": None}, {"basis": "loading_t", "weight_kg": ""}):
+            for bad in ({"rate": "0"}, {"day": ""}, {"from_id": None, "to_id": None}, {"basis": "loading_t", "weight_kg": ""}):
                 with self.assertRaises(ValueError, msg=bad):
                     billing.create_manual_invoice(db, {"client_id": self.a, "vat_type": "es21",
                                                        "lines": [{**line, **bad}]})
@@ -148,6 +148,15 @@ class BillingGuardTests(unittest.TestCase):
             self.assertIsNotNone(billing.invoice_pdf(db, result["id"])[1])
             billing.cancel_invoice(db, {"id": result["id"]})
             self.assertIsNone(db.execute("SELECT id FROM invoices WHERE id=?", (result["id"],)).fetchone())
+            # Client only, no route: the concept is enough.
+            only = billing.create_manual_invoice(db, {"client_id": self.a, "issue_date": "2030-02-01", "vat_type": "es21",
+                                                      "lines": [{"day": "2030-01-21", "basis": "trip", "rate": "300",
+                                                                 "material": "Transporte de chatarra"}]})
+            inv = db.execute("SELECT * FROM invoices WHERE id=?", (only["id"],)).fetchone()
+            printed = __import__("json").loads(inv["lines"])
+            self.assertEqual((printed[0]["from"], printed[0]["to"], inv["base"]), ("", "", 300))
+            self.assertIn("B123", inv["client_data"])  # the client's NIF on the invoice
+            self.assertIsNotNone(billing.invoice_pdf(db, only["id"])[1])
 
     def test_trip_moves_to_another_client_block_only_before_its_invoice(self):
         with connect(self.database) as db:

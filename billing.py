@@ -671,9 +671,10 @@ def create_manual_invoice(db, data, user=""):
             day = date.fromisoformat(str(line.get("day") or "")[:10]).isoformat()
         except ValueError:
             raise ValueError(f"Line {n}: choose the date.") from None
+        # The route is optional (a client-only invoice): then the line needs its concept text.
         start, end = place(line, "from"), place(line, "to")
-        if not start or not end:
-            raise ValueError(f"Line {n}: choose the loading and the unloading.")
+        if not start and not end and not clean(line.get("material"), 200):
+            raise ValueError(f"Line {n}: choose the loading and unloading, or type the concept.")
         basis = line.get("basis") or "trip"
         if basis not in MANUAL_BASES:
             raise ValueError(f"Line {n}: choose how the price is calculated.")
@@ -901,8 +902,11 @@ def invoice_pdf(db, invoice_id):
     y = header(page)
     for index, line in enumerate(lines):
         quantity, unit = _quantity(line)
-        title = f"{_day(line['day'])} · Transporte {line['from']} → {line['to']}"
-        details = " · ".join(p for p in (line.get("material"), f"Ref. {line['reference']}" if line.get("reference") else "",
+        # A manual line may have no route (or only one end): then its concept is the title.
+        route = " → ".join(p for p in (line.get("from"), line.get("to")) if p)
+        concept_title = not route and line.get("material")
+        title = f"{_day(line['day'])} · " + (f"Transporte {route}" if route else line.get("material") or "Transporte")
+        details = " · ".join(p for p in ("" if concept_title else line.get("material"), f"Ref. {line['reference']}" if line.get("reference") else "",
                                          f"Ref. descarga {line['unload_reference']}" if line.get("unload_reference") else "",
                                          ("Tractora " + line["vehicles"].replace(" / ", " · Remolque ")) if line.get("vehicles")
                                          else line.get("plate", ""),
