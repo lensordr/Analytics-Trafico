@@ -163,3 +163,9 @@ Kept by the manager. Newest first. Each entry: date · team(s) · task · result
   - P3 data: duplicate place 1197 vs 164 (CELSA) → 126 orders without tariff link; 7–9 duplicate place pairs; NIF clash 1203/1204;
     duplicate tariffs 1156/1166; rounding half-cent; driver links not revocable.
   - Question for user: WT-17368/69 billed at 54 €/t on V-583 (bill_rate typed) vs order/tariff 45.
+
+## 2026-12-09 · WhatsApp to driver: no full-route link, client named (committed and pushed, user OK)
+- static/js/whatsapp.js: removed the "Traseu complet" Google Maps route link (and the unused mapsRouteUrl); each stop keeps its own 📍 location link.
+- Added "🏢 Client: *name*" under the truck line, in all 4 languages (ro/es/ru/uk). Only when the order has a client.
+- The driver page (/s/<token>) still has its own route button; not touched.
+- Checked on a DB copy (16167 → Fergex S.A.); 109 tests OK.
