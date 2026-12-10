@@ -169,3 +169,16 @@ Kept by the manager. Newest first. Each entry: date · team(s) · task · result
 - Added "🏢 Client: *name*" under the truck line, in all 4 languages (ro/es/ru/uk). Only when the order has a client.
 - The driver page (/s/<token>) still has its own route button; not touched.
 - Checked on a DB copy (16167 → Fergex S.A.); 109 tests OK.
+
+## 2026-12-10 · Excel Maestro online at /maestro/ 
+- User chose: put the Excel Maestro (Trabajadores, Flota, Amazon, Autónomos; separate Turso DB) inside this app on the same
+  Render instance, same logins, usable on the phone.
+- maestro.py: /maestro/api/pipeline forwards the page's SQL pipeline to the Maestro Turso DB (MAESTRO_TURSO_URL / _TOKEN env);
+  only execute/close, max 1000 statements, 3 MB; token never sent to the browser; config.js gives user + CSRF token.
+- server.py: /maestro/* routes (signed-in dispatchers only; service/workshop account 403; own CSP for Google Fonts + cdnjs
+  SheetJS); pipeline is in READ_ONLY_POSTS so Maestro saves do not bump CHANGES.
+- static/index.html + service.js: "Excel Maestro" link in the sidebar (hidden for the workshop account).
+- static/sw.js: cross-origin GETs left to the browser (the SW's connect-src 'self' would block the Maestro font/xlsx).
+- static/maestro/: copy of OneDrive MalcomTrans/app (original) via scripts/sync_maestro.py; config.js never copied.
+- tests/test_maestro.py (3 tests); full suite 112 OK. tests/test_analytics.js already failed before this change (not touched).
+- To go live: Render env MAESTRO_TURSO_URL + MAESTRO_TURSO_TOKEN; colleagues without a dispatch account need APP_USERS entries.

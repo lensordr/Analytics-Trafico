@@ -23,6 +23,7 @@ import billing
 import pay
 import deca
 import driver
+import maestro
 import oauth
 import routing
 from auth import Auth
@@ -50,7 +51,8 @@ TOKEN = secrets.token_urlsafe(32)
 # Saved changes since the server started (see /api/changes); BOOT_ID tells the pages the server restarted.
 CHANGES = {"n": 0}
 BOOT_ID = secrets.token_hex(4)
-READ_ONLY_POSTS = {"/login", "/api/preview", "/api/clock", "/oauth/register", "/oauth/token", "/oauth/authorize"}
+# /maestro/api/pipeline writes only to the separate Maestro database, never to this app's data.
+READ_ONLY_POSTS = {"/login", "/api/preview", "/api/clock", "/oauth/register", "/oauth/token", "/oauth/authorize", "/maestro/api/pipeline"}
 # What the workshop account may save: the km of the oil changes and the month-end km, nothing else.
 # Installable app (PWA): the manifest, its icons and the service worker load before signing in.
 PWA_FILES = ("/manifest.webmanifest", "/sw.js", "/icon-180.png", "/icon-192.png", "/icon-512.png")
@@ -508,6 +510,34 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_body(202, b"", "application/json")
         return self.send_body(200, answer)
 
+    # ---- Excel Maestro (/maestro/): its own pages and its own Turso database, see maestro.py
+    def maestro_get(self, path):
+        if self.service_user():
+            return self.send_body(403, "<!doctype html><meta charset=utf-8><p>Esta cuenta no tiene acceso al Maestro.</p>", "text/html; charset=utf-8")
+        if path == "/maestro":
+            return self.redirect("/maestro/")
+        if path == "/maestro/":
+            if not maestro.settings():
+                return self.send_body(503, "<!doctype html><meta charset=utf-8><title>Maestro</title><p>Maestro: falta MAESTRO_TURSO_URL / MAESTRO_TURSO_TOKEN.</p>", "text/html; charset=utf-8")
+            return self.send_body(200, (ROOT/"static"/"maestro"/"index.html").read_bytes(), "text/html; charset=utf-8", {"Content-Security-Policy": maestro.CSP})
+        if path == "/maestro/config.js":
+            return self.send_body(200, maestro.config_js(self.auth.user(self.headers.get("Cookie")), TOKEN), "text/javascript; charset=utf-8")
+        match = maestro.FILES.fullmatch(path)
+        if not match:
+            return self.send_body(404, {"error": "Page not found"})
+        mime = {"js": "text/javascript; charset=utf-8", "css": "text/css; charset=utf-8", "webmanifest": "application/manifest+json"}[match.group(1).rsplit(".", 1)[1]]
+        return self.send_static(ROOT/"static"/"maestro"/match.group(1), mime)
+
+    def maestro_post(self):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length < 3_000_000:
+                raise ValueError("Invalid request size.")
+            status, body = maestro.pipeline(json.loads(self.rfile.read(length)))
+        except (ValueError, json.JSONDecodeError) as error:
+            return self.send_body(400, {"error": str(error)})
+        return self.send_body(status, body)
+
     def do_HEAD(self):
         # Uptime monitors (UptimeRobot) check with HEAD: same answer as GET, without the body.
         path = urlsplit(self.path).path
@@ -559,6 +589,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_body(200, {"n": CHANGES["n"], "boot": BOOT_ID}, headers={"Cache-Control": "no-store"})
         if self.service_user() and path.startswith(("/api/", "/tiles/")) and path != "/api/state":
             return self.send_body(403, {"error": "This account can only see ITV, maintenance and the workshop jobs."})
+        if path == "/maestro" or path.startswith("/maestro/"):
+            return self.maestro_get(path)
         tile = re.fullmatch(r"/tiles/(\d{1,2})/(\d{1,7})/(\d{1,7})\.png", path)
         if tile:
             try:
@@ -680,6 +712,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_body(403,{"error":"Please reload the app and try again."})
         if self.service_user() and urlsplit(self.path).path not in SERVICE_POSTS:
             return self.send_body(403,{"error":"This account can only see ITV, the maintenance km and the workshop jobs."})
+        if urlsplit(self.path).path == "/maestro/api/pipeline":
+            return self.maestro_post()
         try:
             length = int(self.headers.get("Content-Length","0"))
             limit = 3_000_000 if urlsplit(self.path).path in ("/api/itv-import", "/api/witruck-import") else 100000

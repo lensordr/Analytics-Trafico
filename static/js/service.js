@@ -82,6 +82,7 @@ const SERVICE_VIEWS=['maintenance','workshop','itv'];
 function applyRole(){const service=isService();document.body.classList.toggle('role-service',service);
   for(const el of document.querySelectorAll('.nav[data-view]'))el.hidden=service&&!SERVICE_VIEWS.includes(el.dataset.view);
   for(const el of document.querySelectorAll('.sidebar .nav-label'))el.hidden=service;
+  const maestro=$('#maestro-link');if(maestro)maestro.hidden=service;  // the workshop account has no Maestro
   if(!service)return;
   if(!SERVICE_VIEWS.includes(view))view='maintenance';
   document.documentElement.lang='ro';names.maintenance='Mentenanță';names.workshop='Lucrări atelier';names.itv='ITV';

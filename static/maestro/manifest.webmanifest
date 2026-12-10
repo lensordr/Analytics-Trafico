@@ -1,0 +1,14 @@
+{
+  "name": "Malcom Trans · Maestro",
+  "short_name": "Maestro",
+  "id": "/maestro/",
+  "start_url": "/maestro/",
+  "scope": "/maestro/",
+  "display": "standalone",
+  "background_color": "#f4f6fb",
+  "theme_color": "#0b1530",
+  "icons": [
+    {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+    {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}
+  ]
+}
