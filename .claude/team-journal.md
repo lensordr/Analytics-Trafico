@@ -190,3 +190,7 @@ Kept by the manager. Newest first. Each entry: date · team(s) · task · result
 - IVA for autónomos: CARRIER_VAT_TYPES = 21 %, 10 %, 0 % (multas, peajes, suplidos), no printed mention. IRPF default 0, editable.
 - Billing: "＋ Autónomo invoice" next to Manual invoice; Done list marks these with an "Autónomo" badge. Cancel works as for any invoice.
 - Test test_autonomo_gastos_invoice_goes_to_the_carrier; 113 tests OK. Checked on a live copy: V-628-2026 to Benito Abad Becerra Medina, 200 × 0,90 AdBlue + 150 Taller = 399,30 €.
+
+## 2026-12-11 · Autónomo Excel shows the weight (committed and pushed, user OK)
+- pay.export_xlsx: new column "Peso kg" after Km = the trip's billing weight (orders.bill_weight_kg), the one typed in Billing › Pending or in Driver pay; the amount already used it. Empty when no weight. Closed months show the weight saved with the record.
+- Test test_excel_shows_the_weight_typed_in_the_app; 114 tests OK. Checked on a live copy: every firm's export has the column (e.g. Cozba WT-17134 25 260 kg).

@@ -81,5 +81,15 @@ class PayExportTests(unittest.TestCase):
                 pay.export_xlsx(db, {"month": "2030-01", "carrier": "Firma Dos"})
 
 
+    def test_excel_shows_the_weight_typed_in_the_app(self):
+        with connect(self.database) as db:
+            order = self.trip(db, rate_basis="loading_t", rate=20)
+            db.execute("UPDATE orders SET bill_weight_kg=25340 WHERE id=?", (order,))
+            rows = list(xlsx.read_workbook(pay.export_xlsx(db, {"month": "2030-01", "carrier": "Firma Uno SL"})[1]).values())[0]
+            head = next(row for row in rows if "Peso kg" in row)
+            line = next(row for row in rows if "AUTO-001" in row)
+            self.assertEqual(line[head.index("Peso kg")], 25340)
+            self.assertEqual(line[head.index("Importe viaje")], 506.8)  # 25.34 t × 20 €/t
+
 if __name__ == "__main__":
     unittest.main()
