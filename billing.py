@@ -15,7 +15,7 @@ import json
 import re
 from pathlib import Path
 
-from common import item, text
+from common import identity, item, text
 from orders import missing_leg, order_stop_rows, tractor_km
 from deca import settings as company_settings, _pdf_text, _wrap
 from planner import UTC, ZONE, number, parse_time, stamp
@@ -32,6 +32,12 @@ VAT_TYPES = {
                     "(art. 69 Ley 37/1992)."},
 }
 REVERSE_CHARGE = VAT_TYPES["eu0"]["note"]
+# Invoices to an autónomo (gastos): taller and AdBlue carry IVA; multas and peajes paid for them go without.
+CARRIER_VAT_TYPES = {
+    "es21": {"label": "IVA 21 %", "pct": 21.0, "note": ""},
+    "es10": {"label": "IVA 10 %", "pct": 10.0, "note": ""},
+    "none0": {"label": "Sin IVA 0 % · multas, peajes, suplidos", "pct": 0.0, "note": ""},
+}
 
 
 def client_vat_type(client):
@@ -446,7 +452,7 @@ def billing_state(db, data=None):
                 for row in db.execute("SELECT * FROM invoices ORDER BY issue_date DESC, id DESC LIMIT 500")]
     for invoice in invoices:
         invoice["period_label"] = period_label(invoice["period"]) if invoice.get("period") else ""
-    return {"vat_types": VAT_TYPES, "issuers": all_issuers, "pending": sorted(groups.values(), key=lambda g: (g["period"], g["client"].casefold(), g["issuer_id"], g["loading"])),
+    return {"vat_types": VAT_TYPES, "carrier_vat_types": CARRIER_VAT_TYPES, "issuers": all_issuers, "pending": sorted(groups.values(), key=lambda g: (g["period"], g["client"].casefold(), g["issuer_id"], g["loading"])),
             "invoices": invoices, "penalties": penalty_groups(db, all_issuers)}
 
 
@@ -679,13 +685,20 @@ def create_invoice(db, data, user=""):
             "message": f"Invoice {number_text} made: {len(lines)} trip{'s' if len(lines) > 1 else ''}, total {total:.2f} €."}
 
 
-def _issue(db, data, user, issuer_id, client_id, period, plates, truck_id, printed, manual=False):
+def _issue(db, data, user, issuer_id, client_id, period, plates, truck_id, printed, manual=False, carrier=None):
     """Number, taxes and stored copy of an invoice whose lines are ready (printed). Returns (id, number, total, index %).
-    A manual invoice has no indexación and leaves the client's remembered indexación as it was."""
+    A manual invoice has no indexación and leaves the client's remembered indexación as it was.
+    An invoice to an autónomo (carrier, a row of carriers) has no client: the carrier's company data are printed."""
     all_issuers = issuers(db)
     month = period[:7]
     issuer, own = _issuer(db, issuer_id), next(i for i in all_issuers if i["own"])
-    client = item(db, "locations", client_id)
+    if carrier:
+        client = {"company": carrier["legal_name"] or carrier["name"], "nif": carrier["nif"], "address": carrier["address"],
+                  "postal_code": carrier["postal_code"], "city": carrier["city"], "country": carrier["country"]}
+        if not client["nif"] or not (client["address"] or client["city"]):
+            raise ValueError(f"Add the NIF and address of {carrier['name']} (Drivers & carriers › Carriers) first: an invoice needs them.")
+    else:
+        client = item(db, "locations", client_id)
     if not issuer["nif"] or not issuer["address"] or not issuer["city"]:
         raise ValueError(f"Add the NIF and address of {issuer['name'] or issuer['carrier']} in Billing › Issuers first: an invoice needs them.")
     if not client.get("nif") or not (client.get("address") or client.get("city")):
@@ -704,10 +717,11 @@ def _issue(db, data, user, issuer_id, client_id, period, plates, truck_id, print
         if due_day < issue_day:
             raise ValueError("The payment date cannot be before the invoice date.")
     if data.get("vat_type") not in (None, "") or "iva_pct" not in data:
-        vat_type = data.get("vat_type") or client_vat_type(client)[0]
-        if vat_type not in VAT_TYPES:
+        types = CARRIER_VAT_TYPES if carrier else VAT_TYPES
+        vat_type = data.get("vat_type") or ("es21" if carrier else client_vat_type(client)[0])
+        if vat_type not in types:
             raise ValueError("Choose the IVA type.")
-        iva_pct, vat_note = VAT_TYPES[vat_type]["pct"], VAT_TYPES[vat_type]["note"]
+        iva_pct, vat_note = types[vat_type]["pct"], types[vat_type]["note"]
     else:  # a % given by hand (older screens): no type, no mention
         vat_type, vat_note = None, ""
         iva_pct = number(data, "iva_pct", issuer["iva_pct"], 0, 30)
@@ -743,11 +757,13 @@ def _issue(db, data, user, issuer_id, client_id, period, plates, truck_id, print
     cursor = db.execute(
         "INSERT INTO invoices (issuer_id, series, year, seq, number, issue_date, month, client_id, client, truck_id, plate, "
         "base, iva_pct, iva, irpf_pct, irpf, total, notes, lines, issuer_data, client_data, status, created_at, created_by, due_date, "
-        "period, index_pct, index_amount, vat_type, vat_note) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Issued',?,?,?,?,?,?,?,?)",
+        "period, index_pct, index_amount, vat_type, vat_note, carrier_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Issued',?,?,?,?,?,?,?,?,?)",
         (issuer["id"], issuer["series"], year, seq, number_text, issue_day, month, client_id, client["company"], truck_id,
          ", ".join(plates), base, iva_pct, iva, irpf_pct, irpf, total, text(data, "notes", False, 500), json.dumps(printed),
          json.dumps(issuer_data), json.dumps(client_data), stamp(datetime.now(UTC)), user, due_day, period,
-         index_pct, index_amount, vat_type, vat_note))
+         index_pct, index_amount, vat_type, vat_note, carrier["id"] if carrier else None))
+    if carrier:
+        return cursor.lastrowid, number_text, total, index_pct
     # The client's next invoice offers the same IVA (e.g. 0% for a client in another EU country).
     db.execute("UPDATE locations SET vat_pct=?, index_pct=COALESCE(?, index_pct), vat_type=COALESCE(?, vat_type), "
                "bank_iban=COALESCE(?, bank_iban) WHERE id=?",
@@ -811,6 +827,50 @@ def create_manual_invoice(db, data, user=""):
                                                manual=True)
     return {"id": invoice_id, "number": number_text,
             "message": f"Invoice {number_text} made by hand: {len(printed)} line{'s' if len(printed) > 1 else ''}, total {total:.2f} €."}
+
+
+def create_carrier_invoice(db, data, user=""):
+    """An invoice to an autónomo for what we paid for them (taller, multas, AdBlue, peajes…): typed lines, each a concept
+    with units × price. Issued like a manual invoice (next number of the issuer's series); Driver pay does not change."""
+    row = db.execute("SELECT * FROM carriers WHERE id=?", (identity(data.get("carrier_id")),)).fetchone() if data.get("carrier_id") else None
+    if row is None:
+        raise ValueError("Choose the autónomo.")
+    carrier = {key.lower(): row[key] for key in row.keys()}
+    issuer_id = data.get("issuer_id") or next(i for i in issuers(db) if i["own"])["id"]
+    raw = data.get("lines")
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("Add at least one line.")
+    if len(raw) > MAX_MANUAL_LINES:
+        raise ValueError(f"At most {MAX_MANUAL_LINES} lines on one invoice.")
+    clean = lambda value, limit: " ".join(str(value or "").split())[:limit]
+    printed = []
+    for n, line in enumerate(raw, 1):
+        if not isinstance(line, dict):
+            raise ValueError(f"Line {n}: not valid.")
+        try:
+            day = date.fromisoformat(str(line.get("day") or "")[:10]).isoformat()
+        except ValueError:
+            raise ValueError(f"Line {n}: choose the date.") from None
+        concept = clean(line.get("concept"), 200)
+        if not concept:
+            raise ValueError(f"Line {n}: type the concept (e.g. Taller, Multa, AdBlue, Peajes).")
+        qty = number(line, "qty", 1, 0, 100000) if line.get("qty") not in (None, "") else 1
+        rate = number(line, "rate", None, 0, 100000)
+        if not qty or qty <= 0:
+            raise ValueError(f"Line {n}: the units must be more than 0.")
+        if rate is None or rate <= 0:
+            raise ValueError(f"Line {n}: the price must be more than 0 €.")
+        tractor = registration(clean(line.get("tractor"), 80))
+        printed.append({"number": "", "day": day, "from": "", "to": "", "reference": clean(line.get("reference"), 80),
+                        "unload_reference": "", "km": None, "material": concept, "weight_kg": None, "basis": "expense",
+                        "qty": qty, "rate": rate, "amount": _money(qty * rate), "amount_manual": None, "plate": tractor,
+                        "vehicles": tractor, "indexed": False})
+    period = _period(min(l["day"] for l in printed))
+    plates = sorted({l["plate"] for l in printed if l["plate"]})
+    invoice_id, number_text, total, _ = _issue(db, data, user, issuer_id, None, period, plates, None, printed,
+                                               manual=True, carrier=carrier)
+    return {"id": invoice_id, "number": number_text,
+            "message": f"Invoice {number_text} to {carrier['name']}: {len(printed)} line{'s' if len(printed) > 1 else ''}, total {total:.2f} €."}
 
 
 def _edited(row, edit):
@@ -934,6 +994,8 @@ def _quantity(line):
     """Quantity and unit price of a trip line: billed tonnes × €/t, penalizaciones × price, else 1 trip × its total."""
     if line.get("penalties"):
         return str(line["penalties"]), line["rate"]
+    if line.get("basis") == "expense":
+        return _num(line["qty"], 2).rstrip("0").rstrip(",.") or "0", line["rate"]
     if line.get("amount_manual") is None and line.get("basis") in ("loading_t", "unloading_t") and line.get("weight_kg"):
         return f"{_num(line['weight_kg'] / 1000, 3)} t", line["rate"]
     return "1", line["amount"]

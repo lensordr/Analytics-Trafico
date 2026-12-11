@@ -791,6 +791,8 @@ class Handler(BaseHTTPRequestHandler):
                     result = billing.save_penalties(db,data)
                 elif path == "/api/invoice-penalties":
                     result = billing.create_penalty_invoice(db,data,self.auth.user(self.headers.get("Cookie")) or "")
+                elif path == "/api/invoice-carrier":
+                    result = billing.create_carrier_invoice(db,data,self.auth.user(self.headers.get("Cookie")) or "")
                 elif path == "/api/invoice-manual":
                     result = billing.create_manual_invoice(db,data,self.auth.user(self.headers.get("Cookie")) or "")
                 elif path == "/api/pay":

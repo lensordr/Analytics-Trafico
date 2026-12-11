@@ -26,7 +26,7 @@ function billingView(){const head=heading('Billing','Delivered trips are Pending
   if(billingError)return head+`<div class="form-error">${esc(billingError)}</div>`;if(!billingData)return head+'<section class="panel loading">Loading billing…</section>';
   const pending=billingData.pending,trips=pending.reduce((n,g)=>n+g.lines.length,0),live=billingData.invoices.filter(i=>i.status!=='Cancelled');
   const tab=(k,label,n)=>`<button type="button" class="${billingTab===k?'selected':''}" data-bill="tab" data-tab="${k}">${label}${n!=null?` <b>${n}</b>`:''}</button>`;
-  return head+`<div class="view-toggle bill-tabs">${tab('pending','⏳ Pending',trips)}${tab('done','✓ Done · invoices',live.length)}${tab('penalties','⚖ Penalizaciones',(billingData.penalties||[]).reduce((n,g)=>n+g.lines.length,0))}${tab('pay','💶 Driver pay')}${tab('issuers','🏷 Issuers',billingData.issuers.length)}<button type="button" class="bill-manual" data-bill="manual">＋ Manual invoice</button></div>`
+  return head+`<div class="view-toggle bill-tabs">${tab('pending','⏳ Pending',trips)}${tab('done','✓ Done · invoices',live.length)}${tab('penalties','⚖ Penalizaciones',(billingData.penalties||[]).reduce((n,g)=>n+g.lines.length,0))}${tab('pay','💶 Driver pay')}${tab('issuers','🏷 Issuers',billingData.issuers.length)}<button type="button" class="bill-manual" data-bill="manual">＋ Manual invoice</button><button type="button" class="bill-manual" data-bill="carrier-inv" title="Gastos we charge an autónomo: taller, multas, AdBlue, peajes…">＋ Autónomo invoice</button></div>`
     +(billingTab==='done'?invoicesPanel():billingTab==='issuers'?issuersPanel():billingTab==='pay'?payPanel():billingTab==='penalties'?penaltiesPanel():pendingPanel());}
 function pendingPanel(){const months=[...new Set(billingData.pending.map(g=>g.month))].sort().reverse(),q=billingQuery.trim().toLowerCase();
   const shown=billingData.pending.filter(g=>(!billingMonth||g.month===billingMonth)&&(!q||billVisible(g).length));
@@ -94,7 +94,7 @@ function invoiceTotals(){const form=$('#invoice-form');if(!form)return;const vat
   $('#inv-totals').innerHTML=`${index?`<div><span>Trips</span><strong>${euro(trips)}</strong></div><div><span>Indexación ${pct}% on ${euro(indexed)}</span><strong>${euro(index)}</strong></div>`:''}<div><span>Base</span><strong>${euro(base)}</strong></div><div><span>IVA ${vat.pct}%</span><strong>${euro(iva)}</strong></div>${irpf?`<div><span>IRPF</span><strong>−${euro(irpf)}</strong></div>`:''}<div class="grand"><span>Total</span><strong>${euro(billMoney(base+iva-irpf))}</strong></div>`;}
 function invoicesPanel(){const rows=billingData.invoices;
   return `<section class="panel"><div class="table-wrap"><table class="bill-table"><thead><tr><th>Invoice</th><th>Date</th><th>Client</th><th>Tractors</th><th>Period</th><th class="num">Base</th><th class="num">IVA</th><th class="num">IRPF</th><th class="num">Total</th><th></th></tr></thead><tbody>
-  ${rows.map(i=>`<tr class="${i.status==='Cancelled'?'cancelled':''}"><td><strong>${esc(i.number)}</strong>${i.status==='Cancelled'?' <span class="badge">Cancelled</span>':' <span class="badge green">Done</span>'}<small>${esc(issuerOf(i.issuer_id)?.name||'')}</small></td><td>${formatDay(i.issue_date)}</td><td>${esc(i.client)}</td><td>${esc(i.plate)}</td><td>${i.period?esc(i.period_label||i.period):monthLabel(i.month)}</td>
+  ${rows.map(i=>`<tr class="${i.status==='Cancelled'?'cancelled':''}"><td><strong>${esc(i.number)}</strong>${i.status==='Cancelled'?' <span class="badge">Cancelled</span>':' <span class="badge green">Done</span>'}<small>${esc(issuerOf(i.issuer_id)?.name||'')}</small></td><td>${formatDay(i.issue_date)}</td><td>${esc(i.client)}${i.carrier_id?' <span class="badge">Autónomo</span>':''}</td><td>${esc(i.plate)}</td><td>${i.period?esc(i.period_label||i.period):monthLabel(i.month)}</td>
   <td class="num">${euro(i.base)}</td><td class="num">${euro(i.iva)}</td><td class="num">${i.irpf?'−'+euro(i.irpf):'—'}</td><td class="num"><strong>${euro(i.total)}</strong></td>
   <td class="bill-actions"><a class="btn small" href="/api/invoice.pdf?id=${i.id}" target="_blank" rel="noopener">PDF</a><button class="btn small" data-bill="cancel" data-id="${i.id}">Cancel</button></td></tr>`).join('')||'<tr><td colspan="10" class="muted">No invoices yet.</td></tr>'}
   </tbody></table></div></section>`;}
@@ -114,7 +114,7 @@ function openIssuer(id){const i=billingData.issuers.find(x=>x.id===Number(id))||
   <div class="span-2">${f('Footer · contact line','contact',i.contact,'maxlength="200" placeholder="phone · email · web"')}</div><div class="span-2">${f('Footer · registry / legal line','registry',i.registry,'maxlength="300"')}</div>
   </div><div class="form-actions"><button type="button" class="btn" data-action="close">Cancel</button><button type="submit" class="btn primary">Save</button></div></form>`,'BILLING');}
 document.addEventListener('click',async event=>{const el=event.target.closest?.('[data-bill]');if(!el)return;const what=el.dataset.bill;
-  try{if(what==='tab'){billingTab=el.dataset.tab;render();}else if(what==='invoice')openInvoice(el.dataset.key);else if(what==='issuer')openIssuer(el.dataset.id);else if(what==='manual')openManualInvoice();
+  try{if(what==='tab'){billingTab=el.dataset.tab;render();}else if(what==='invoice')openInvoice(el.dataset.key);else if(what==='issuer')openIssuer(el.dataset.id);else if(what==='manual')openManualInvoice();else if(what==='carrier-inv')openCarrierInvoice();
     else if(what==='cancel'){const i=billingData.invoices.find(x=>x.id===Number(el.dataset.id));
       showModal(`Cancel invoice ${i.number}`,`<div class="bill-cancel">${errorBox}<p>${esc(i.client)} · ${euro(i.total)}.</p><p>The invoice is <strong>deleted</strong>, its trips go back to <strong>Pending</strong> to correct them, and <strong>${esc(i.number)}</strong> is free: the next invoice takes it.</p>
       <div class="form-actions"><button type="button" class="btn" data-action="close">Keep the invoice</button><button class="btn danger" data-bill="cancel-go" data-id="${i.id}">Delete ${esc(i.number)}</button></div></div>`,'BILLING');}
@@ -136,9 +136,9 @@ document.addEventListener('change',async event=>{const input=event.target;if(inp
   if(!input.dataset?.billField)return;try{await saveBillLine(input.closest('[data-line]'));}catch(error){toast(error.message,true);}});
 document.addEventListener('input',event=>{const input=event.target;if(input.dataset?.billFilter==='q'){billingQuery=input.value;render();const el=$('#bill-q');if(el){el.focus();el.setSelectionRange(el.value.length,el.value.length);}return;}
   if(input.closest?.('#invoice-form'))invoiceTotals();});
-document.addEventListener('submit',async event=>{const form=event.target;const formId=form.getAttribute?.('id');if(!['invoice-form','issuer-form','manual-invoice-form'].includes(formId))return;event.preventDefault();
+document.addEventListener('submit',async event=>{const form=event.target;const formId=form.getAttribute?.('id');if(!['invoice-form','issuer-form','manual-invoice-form','carrier-invoice-form'].includes(formId))return;event.preventDefault();
   if(form._busy)return;form._busy=true;const button=$('[type=submit]',form);
-  try{if(button)button.disabled=true;if(formId==='manual-invoice-form')await saveManualInvoice(form);else if(formId==='invoice-form'){const g=billingData.pending.find(x=>x.key===form.dataset.key),data=formObject(form);const index_ids=billPicked(g).filter(l=>l.indexed!==false).map(l=>l.order_id);
+  try{if(button)button.disabled=true;if(formId==='manual-invoice-form')await saveManualInvoice(form);else if(formId==='carrier-invoice-form')await saveCarrierInvoice(form);else if(formId==='invoice-form'){const g=billingData.pending.find(x=>x.key===form.dataset.key),data=formObject(form);const index_ids=billPicked(g).filter(l=>l.indexed!==false).map(l=>l.order_id);
       const result=await api('/api/invoice-create',{...data,index_ids,order_ids:billPicked(g).flatMap(l=>l.order_ids||[l.order_id])});
       $('#modal').close();await refresh();await loadBilling();toast(result.message);window.open('/api/invoice.pdf?id='+result.id,'_blank','noopener');}
     else{const data=formObject(form);if(data.id)data.id=Number(data.id);else delete data.id;const result=await api('/api/billing-issuer',data);$('#modal').close();await loadBilling();toast(result.message);}}
@@ -196,6 +196,51 @@ async function saveManualInvoice(form){const data=formObject(form);for(const key
   data.issuer_id=Number(data.issuer_id);data.client_id=Number(data.client_id)||null;data.lines=manLines(form);
   if(!data.client_id)throw new Error('Choose the client.');
   const result=await api('/api/invoice-manual',data);$('#modal').close();billingTab='done';await loadBilling();toast(result.message);window.open('/api/invoice.pdf?id='+result.id,'_blank','noopener');}
+// ---------------------------------------------------------------- Invoice to an autónomo: gastos we paid for them
+// (taller, multas, AdBlue, peajes…). Typed lines, units × price; the autónomo's company data come from Carriers.
+const CAR_CONCEPTS=['Taller','Multa','AdBlue','Peajes','Gasoil','Neumáticos','Alquiler remolque','Seguro'];
+let carLineSeq=0;
+function carLine(v={}){const n=carLineSeq++,f=(label,key,attrs='')=>`<div class="field"><label>${label}</label><input data-c="${key}" value="${esc(v[key]??'')}" ${attrs}></div>`;
+  return `<div class="man-line" data-cline="${n}"><div class="man-line-head"><strong>Line</strong><button type="button" class="link-button" data-bill="car-remove">✕ Remove</button></div><div class="man-grid car-grid">
+  ${f('Date','day','type="date" required')}${f('Concept','concept','list="car-concepts" maxlength="200" required placeholder="e.g. Taller · cambio de aceite"')}${f('Tractor (optional)','tractor','list="man-trucks" maxlength="80" autocomplete="off"')}
+  ${f('Units','qty','type="number" min="0" max="100000" step="0.01" placeholder="1"')}${f('Price (€)','rate','type="number" min="0" max="100000" step="0.01" required')}
+  <div class="field"><label>Amount</label><div class="price-total" data-c-amount>—</div></div>${f('Reference (optional)','reference','maxlength="80" placeholder="nº multa, ticket…"')}</div></div>`;}
+function carLineAmount(row){const g=k=>row.querySelector(`[data-c="${k}"]`)?.value,rate=Number(g('rate')||0),qty=g('qty')===''?1:Number(g('qty'));return rate>0&&qty>0?billMoney(qty*rate):null;}
+function openCarrierInvoice(){const own=billingData.issuers.find(i=>i.own)||billingData.issuers[0],today=dayOf(state.now);carLineSeq=0;
+  const carriers=[...(state.carriers||[])].sort((a,b)=>(a.kind==='Autónomo'?0:1)-(b.kind==='Autónomo'?0:1)||a.name.localeCompare(b.name));
+  if(!carriers.length){toast('Add the autónomo\'s company data first (Drivers & carriers › Carriers).',true);return;}
+  showModal('Autónomo invoice',`<form id="carrier-invoice-form">${errorBox}
+  <p class="subtitle">Gastos we charge an autónomo: taller, multas, AdBlue, peajes… The autónomo's name, NIF and address come from Drivers & carriers › Carriers. Driver pay does not change: do not put here what Driver pay already takes off (workshop jobs charged there).</p>
+  <datalist id="man-trucks">${state.trucks.filter(t=>!t.archived_at).map(t=>`<option value="${esc(t.plate.replace(/\s*\(.*?\)/g,''))}">`).join('')}</datalist><datalist id="car-concepts">${CAR_CONCEPTS.map(c=>`<option value="${esc(c)}">`).join('')}</datalist>
+  <div class="form-grid"><div class="field span-2"><label for="car-carrier">Autónomo · who pays</label><select id="car-carrier" name="carrier_id" required><option value="">Choose…</option>${carriers.map(c=>`<option value="${c.id}">${esc(c.name)}${c.legal_name&&c.legal_name!==c.name?' · '+esc(c.legal_name):''}${c.kind?' · '+esc(c.kind):''}${c.nif?'':' · ⚠ no NIF'}</option>`).join('')}</select></div>
+  <div class="field"><label for="car-issuer">Issued by</label><select id="car-issuer" name="issuer_id">${billingData.issuers.map(i=>`<option value="${i.id}" ${i.id===own.id?'selected':''}>${esc(i.name||i.carrier)} · series ${esc(i.series)}</option>`).join('')}</select></div>
+  <div class="field"><label for="car-date">Invoice date</label><input id="car-date" name="issue_date" type="date" required value="${today}"></div>
+  <div class="field span-2" id="car-iban-box">${manAccounts(own)}</div>
+  <div class="field"><label for="car-due">Payment date (optional)</label><input id="car-due" name="due_date" type="date"></div>
+  <div class="field"><label for="car-iva">IVA</label><select id="car-iva" name="vat_type">${Object.entries(billingData.carrier_vat_types||{}).map(([k,v])=>`<option value="${k}" ${k==='es21'?'selected':''}>${esc(v.label)}</option>`).join('')}</select></div>
+  <div class="field"><label for="car-irpf">IRPF retention %</label><input id="car-irpf" name="irpf_pct" type="number" min="0" max="30" step="0.01" value="0"></div>
+  <div class="field span-2"><label for="car-notes">Note on the invoice (optional)</label><input id="car-notes" name="notes" maxlength="500"></div></div>
+  <div class="section-title">Lines</div><div id="car-lines">${carLine({day:today})}</div><button type="button" class="btn small" data-bill="car-add">＋ Add line</button>
+  <div class="bill-totals" id="car-totals"></div>
+  <div class="form-actions"><button type="button" class="btn" data-action="close">Cancel</button><button type="submit" class="btn primary">Create invoice</button></div></form>`,'BILLING');carTotals();}
+function carTotals(){const form=$('#carrier-invoice-form');if(!form)return;let base=0;
+  for(const row of form.querySelectorAll('[data-cline]')){const a=carLineAmount(row);row.querySelector('[data-c-amount]').textContent=a==null?'—':euro(a);base+=a||0;}
+  base=billMoney(base);const vat=billingData.carrier_vat_types?.[form.elements.vat_type.value]||{pct:0},iva=billMoney(base*vat.pct/100),irpf=billMoney(base*Number(form.elements.irpf_pct.value||0)/100);
+  $('#car-totals').innerHTML=`<div><span>Base</span><strong>${euro(base)}</strong></div><div><span>IVA ${vat.pct}%</span><strong>${euro(iva)}</strong></div>${irpf?`<div><span>IRPF</span><strong>−${euro(irpf)}</strong></div>`:''}<div class="grand"><span>Total</span><strong>${euro(billMoney(base+iva-irpf))}</strong></div>`;}
+document.addEventListener('click',event=>{const el=event.target.closest?.('[data-bill^="car-"]');if(!el||el.dataset.bill==='carrier-inv')return;const form=$('#carrier-invoice-form');if(!form)return;
+  if(el.dataset.bill==='car-add'){const rows=form.querySelectorAll('[data-cline]'),last=rows[rows.length-1],keep={};
+    if(last)for(const k of ['day','tractor'])keep[k]=last.querySelector(`[data-c="${k}"]`).value;
+    $('#car-lines').insertAdjacentHTML('beforeend',carLine(keep));}
+  if(el.dataset.bill==='car-remove'){if(form.querySelectorAll('[data-cline]').length>1)el.closest('[data-cline]').remove();else toast('An invoice needs at least one line.',true);}
+  carTotals();});
+document.addEventListener('input',event=>{if(event.target.closest?.('#carrier-invoice-form'))carTotals();});
+document.addEventListener('change',event=>{const input=event.target,form=input.closest?.('#carrier-invoice-form');if(!form)return;
+  if(input.name==='issuer_id'){const issuer=billingData.issuers.find(i=>i.id===Number(input.value));$('#car-iban-box').innerHTML=manAccounts(issuer);}
+  carTotals();});
+async function saveCarrierInvoice(form){const data=formObject(form);data.issuer_id=Number(data.issuer_id);data.carrier_id=Number(data.carrier_id)||null;
+  data.lines=[...form.querySelectorAll('[data-cline]')].map(row=>{const line={};for(const input of row.querySelectorAll('[data-c]'))line[input.dataset.c]=input.value;return line;});
+  if(!data.carrier_id)throw new Error('Choose the autónomo.');
+  const result=await api('/api/invoice-carrier',data);$('#modal').close();billingTab='done';await loadBilling();toast(result.message);window.open('/api/invoice.pdf?id='+result.id,'_blank','noopener');}
 // Penalizaciones: invoiced apart (own invoice per client), count × the client's price per penalización.
 function penaltiesPanel(){const groups=billingData.penalties||[];
   return `<section class="panel padded"><p class="subtitle">Delivered trips with penalizaciones in their notes (e.g. “4 penalizaciones”) or typed here. They go on a separate invoice: count × the client's price per penalización. The trip's own invoice does not change.</p></section>`

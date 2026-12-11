@@ -187,6 +187,33 @@ class BillingGuardTests(unittest.TestCase):
             self.assertIn("B123", inv["client_data"])  # the client's NIF on the invoice
             self.assertIsNotNone(billing.invoice_pdf(db, only["id"])[1])
 
+    def test_autonomo_gastos_invoice_goes_to_the_carrier(self):
+        with connect(self.database) as db:
+            db.execute("INSERT INTO carriers (name, kind, legal_name, nif) VALUES ('Auto Test', 'Autónomo', 'Juan Test', 'X1234567L')")
+            carrier = db.execute("SELECT id FROM carriers WHERE name='Auto Test'").fetchone()[0]
+            line = {"day": "2030-01-10", "concept": "AdBlue", "qty": "200", "rate": "0.9", "tractor": "TEST-001 (NICK)"}
+            with self.assertRaises(ValueError):  # no address yet
+                billing.create_carrier_invoice(db, {"carrier_id": carrier, "vat_type": "es21", "lines": [line]})
+            db.execute("UPDATE carriers SET address='Calle 3', city='Manresa', postal_code='08240' WHERE id=?", (carrier,))
+            for bad in ({"concept": ""}, {"rate": "0"}, {"qty": "0"}, {"day": ""}):
+                with self.assertRaises(ValueError, msg=bad):
+                    billing.create_carrier_invoice(db, {"carrier_id": carrier, "vat_type": "es21", "lines": [{**line, **bad}]})
+            with self.assertRaises(ValueError):  # a client IVA type is not offered to an autónomo
+                billing.create_carrier_invoice(db, {"carrier_id": carrier, "vat_type": "eu0", "lines": [line]})
+            result = billing.create_carrier_invoice(db, {"carrier_id": carrier, "issue_date": "2030-02-01", "vat_type": "es21",
+                                                         "irpf_pct": 0, "lines": [line, {"day": "2030-01-12", "concept": "Taller", "rate": "100"}]})
+            inv = db.execute("SELECT * FROM invoices WHERE id=?", (result["id"],)).fetchone()
+            self.assertEqual((inv["base"], inv["iva"], inv["total"], inv["client_id"], inv["carrier_id"], inv["client"]),
+                             (280, 58.8, 338.8, None, carrier, "Juan Test"))
+            self.assertIn("X1234567L", inv["client_data"])
+            self.assertEqual(billing._quantity(__import__("json").loads(inv["lines"])[0]), ("200", 0.9))
+            self.assertIsNotNone(billing.invoice_pdf(db, result["id"])[1])
+            free = billing.create_carrier_invoice(db, {"carrier_id": carrier, "issue_date": "2030-02-02", "vat_type": "none0",
+                                                       "lines": [{"day": "2030-01-15", "concept": "Multa", "rate": "200"}]})
+            row = db.execute("SELECT iva, total FROM invoices WHERE id=?", (free["id"],)).fetchone()
+            self.assertEqual((row["iva"], row["total"]), (0, 200))
+            self.assertTrue(any(i.get("carrier_id") == carrier for i in billing.billing_state(db)["invoices"]))
+
     def test_trip_moves_to_another_client_block_only_before_its_invoice(self):
         with connect(self.database) as db:
             other = app.save_master(db, "locations", {"company": "Client Two", "city": "Madrid", "postal_code": "28002",

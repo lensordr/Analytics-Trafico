@@ -182,3 +182,11 @@ Kept by the manager. Newest first. Each entry: date · team(s) · task · result
 - static/maestro/: copy of OneDrive MalcomTrans/app (original) via scripts/sync_maestro.py; config.js never copied.
 - tests/test_maestro.py (3 tests); full suite 112 OK. tests/test_analytics.js already failed before this change (not touched).
 - To go live: Render env MAESTRO_TURSO_URL + MAESTRO_TURSO_TOKEN; colleagues without a dispatch account need APP_USERS entries.
+
+## 2026-12-11 · Autónomo invoices (gastos) (committed and pushed, user OK)
+- User: invoice autónomos "like clients" — answered: only a gastos invoice MalcomTrans → autónomo (taller, multas, AdBlue, peajes…), typed lines; Driver pay stays as is (workshop jobs taken off there are not put on this invoice).
+- billing.create_carrier_invoice + /api/invoice-carrier: carrier (Carriers table: legal name, NIF, address required), issuer (default MalcomTrans, its series), lines = date, concept, optional tractor / reference, units × price. Printed basis "expense": PDF quantity = units.
+- _issue(carrier=…): client_id NULL, invoices.carrier_id (new column), client_data = the carrier's company data; the client's remembered IVA/IBAN untouched.
+- IVA for autónomos: CARRIER_VAT_TYPES = 21 %, 10 %, 0 % (multas, peajes, suplidos), no printed mention. IRPF default 0, editable.
+- Billing: "＋ Autónomo invoice" next to Manual invoice; Done list marks these with an "Autónomo" badge. Cancel works as for any invoice.
+- Test test_autonomo_gastos_invoice_goes_to_the_carrier; 113 tests OK. Checked on a live copy: V-628-2026 to Benito Abad Becerra Medina, 200 × 0,90 AdBlue + 150 Taller = 399,30 €.
