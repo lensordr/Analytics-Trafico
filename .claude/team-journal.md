@@ -235,3 +235,6 @@ Kept by the manager. Newest first. Each entry: date · team(s) · task · result
 ## 2026-12-14 · Client filter on Done invoices (committed and pushed, user OK)
 - Manager: Billing > Done · invoices has a Client select (count + total of the chosen client). Checked in the browser on a live copy.
 - Manager: the client filter is now a text box (typed, accent/case-insensitive), user asked. Committed and pushed.
+
+## 2026-12-14 · "dataCheckCount is not defined" on start/refresh (committed and pushed, user OK)
+- Manager: the page loads ~30 scripts at once; ThreadingHTTPServer backlog 5 refused some on Windows, so a script (today.js) was missing. Server.request_queue_size = 128; sw.js retries a failed GET once. Burst test 30 scripts x2 x10: 0 failures.

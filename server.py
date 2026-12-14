@@ -922,6 +922,8 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     """On Windows, SO_REUSEADDR lets a second copy share the port silently; refuse instead."""
+    # The page loads ~30 scripts at once: the default backlog (5) refuses some of them on Windows ("x is not defined").
+    request_queue_size = 128
     if os.name == "nt":
         allow_reuse_address = False
 
