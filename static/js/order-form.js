@@ -57,6 +57,14 @@ function openOrder(draft={}){const selected=state.trucks.find(t=>t.id===Number(d
 // Manual times: the dispatcher types each arrival; the driver clock and rest checks are not used.
 function syncTiming(){const form=$('#order-form');if(!form)return;const manual=manualTiming(form);for(const el of form.querySelectorAll('[data-manual-only]'))el.hidden=!manual;for(const el of form.querySelectorAll('[data-rules-only]'))el.hidden=manual;for(const input of form.querySelectorAll('[data-arrival]'))input.required=false;form.elements.clock_confirmed.required=!manual;syncRouteMode();renderLoadingRestSuggestion(form);}
 // A trailer parked loaded (dropped at a swap after a loading, before its unloading): what it carries.
+// The trailer and driver a tractor will have at a pickup time: those of its latest trip (or part) starting before then,
+// with the trailer it ends that trip with (none when it left it at a tractor change); its current ones when it has no
+// such trip, or when that trip started before now and the pickup is still to come (the tractor's state is newer).
+function truckAt(truck,pickup){const at=pickup?Date.parse(pickup):NaN,current={trailer_id:truck.trailer_id,driver_id:truck.driver_id};if(!Number.isFinite(at))return current;
+  let best=null;for(const o of state.orders){if(o.status==='Cancelled')continue;for(const p of orderParts(o))if(p.truck_id===truck.id&&p.start&&Date.parse(p.start)<at&&(!best||Date.parse(p.start)>Date.parse(best.p.start)))best={o,p};}
+  if(!best||(at>Date.now()&&Date.parse(best.p.start)<=Date.now()))return current;
+  const stops=orderStops(best.o),left=stops.some(s=>s.seq===best.p.last&&s.kind==='Tractor change');
+  return {trailer_id:left?null:trailerAtStop(best.o,best.p.last+1).id||null,driver_id:best.p.driver_id||(best.p.first===1?best.o.driver_id:null)||truck.driver_id};}
 function parkedTrailerCargo(trailerId){const trailer=(state.trailers||[]).find(t=>t.id===Number(trailerId));if(!trailer?.parked_location_id)return null;
   let found=null;for(const o of state.orders){if(o.status==='Cancelled')continue;const stops=orderStops(o),index=stops.findIndex(s=>s.kind==='Trailer swap'&&s.drop_trailer_id===trailer.id);if(index<1)continue;const loads=stops.slice(0,index).filter(s=>s.kind==='Loading');if(!loads.length)continue;const at=stops[index].done_at||stops[index].planned_at;if(!found||at>found.at)found={order:o,loads,at,unloading:stops[stops.length-1]};}
   return {trailer,place:trailer.parked_location_id,...(found||{})};}

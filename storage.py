@@ -512,6 +512,9 @@ def initialize(target):
                                     ("invoices", "vat_note", "TEXT NOT NULL DEFAULT ''"),
                                     # A parked trailer: when the next tractor takes it (planned) and when it did.
                                     ("order_stops", "pickup_at", "TEXT"), ("order_stops", "picked_up_at", "TEXT"),
+                                    # What a confirmation changed on the tractors and trailers (JSON), so its undo puts
+                                    # back the trailer situation from before it.
+                                    ("order_stops", "undo_state", "TEXT"),
                                     ("locations", "index_pct", "REAL"),
                                     # Other names the office searches a place by (e.g. "Celsa" for the Castellbisbal site).
                                     ("locations", "alias", "TEXT NOT NULL DEFAULT ''"),

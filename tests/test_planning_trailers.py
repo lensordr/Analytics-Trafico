@@ -1,0 +1,232 @@
+"""Trailers and overlaps: a confirmation never parks a trailer still in use, impossible clashes are refused (shuttles
+only warned), confirmation times, undo restores the trailers, a full Edit keeps the tractor change, the Tractors page."""
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import app
+import orders
+from storage import connect, initialize
+
+
+class PlanningTrailerTests(unittest.TestCase):
+    def setUp(self):
+        here = patch.object(app.routing, "api_key", return_value="")  # no live HERE calls
+        here.start()
+        self.addCleanup(here.stop)
+        clock = patch.object(orders, "now_utc", return_value=app.parse_time("2031-01-01T00:00"))
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.temp = tempfile.TemporaryDirectory()
+        self.database = Path(self.temp.name) / "test.sqlite3"
+        initialize(self.database)
+        self.db_context = connect(self.database)
+        self.db = self.db_context.__enter__()
+        self.addCleanup(self.temp.cleanup)
+        self.addCleanup(self.db_context.__exit__, None, None, None)
+        db = self.db
+        self.L = {name: app.save_master(db, "locations", {"company": name, "city": city, "postal_code": "08000", "country": "Spain",
+                                                         "lat": lat, "lon": lon})
+                  for name, city, lat, lon in [("Barbera", "Barbera", 41.51, 2.12), ("Client A", "Zaragoza", 41.65, -0.88),
+                                               ("Client B", "Valencia", 39.47, -0.37), ("Client C", "Lleida", 41.61, 0.62),
+                                               ("Base", "Manresa", 41.72, 1.82)]}
+        self.T = {plate: app.save_master(db, "trailers", {"plate": plate}) for plate in ("R9025BDR", "E0309F", "X1", "X2")}
+        self.D = {name: app.save_master(db, "drivers", {"name": name, "carrier": "MT"}) for name in ("Dan", "Ion")}
+        self.mkn = app.save_master(db, "trucks", {"plate": "1812MKN", "trailer_id": self.T["R9025BDR"], "driver_id": self.D["Dan"],
+                                                  "operation": "National"})
+        self.aaa = app.save_master(db, "trucks", {"plate": "2000AAA", "trailer_id": self.T["X2"], "driver_id": self.D["Ion"],
+                                                  "operation": "National"})
+
+    def order(self, truck, driver, trailer, load, unload, pickup, arrive, **extra):
+        return app.create_order(self.db, {"truck_id": truck, "driver_id": self.D[driver], "trailer_id": self.T[trailer] if trailer else "",
+                                          "loading_id": self.L[load], "unloading_id": self.L[unload], "pickup_at": pickup,
+                                          "route_mode": "manual", "distance_km": 10, "driving_hours": 0, "loading_hours": 1,
+                                          "unloading_hours": 1, "clock": {}, "timing": "manual", "unloading_arrive_at": arrive, **extra})
+
+    def confirm(self, order, seq, at=None, done=True):
+        return orders.set_stop_status(self.db, {"order_id": order, "seq": seq, "done": done, **({"done_at": at} if at else {})})
+
+    def number(self, order):
+        return app.item(self.db, "orders", order)["number"]
+
+    def trailer(self, plate):
+        return app.item(self.db, "trailers", self.T[plate])
+
+    def truck_trailer(self, truck):
+        return app.item(self.db, "trucks", truck)["trailer_id"]
+
+    def test_confirmed_loading_never_parks_a_trailer_still_on_a_trip(self):
+        a = self.order(self.mkn, "Dan", "R9025BDR", "Client A", "Client B", "2030-03-04T08:00", "2030-03-04T09:10")
+        b = self.order(self.mkn, "Dan", "E0309F", "Barbera", "Client C", "2030-03-04T11:00", "2030-03-04T13:00")
+        self.confirm(a, 1, "2030-03-04T08:00")
+        # B is loaded while A (with R9025BDR) is not unloaded yet: R9025BDR is not parked at Barbera.
+        result = self.confirm(b, 1, "2030-03-04T11:00")
+        self.assertIn(f"R9025BDR is still on {self.number(a)}: it was not parked here. Add a Trailer swap if it really stayed "
+                      "at Barbera.", result["warning"])
+        self.assertIn(f"1812MKN still has {self.number(a)} in transit", result["warning"])  # item 4: earlier stop not confirmed
+        self.assertIsNone(self.trailer("R9025BDR")["parked_location_id"])
+        self.assertEqual(self.truck_trailer(self.mkn), self.T["E0309F"])
+        # Once A is delivered, the same confirmation parks it where the tractor hooks E0309F.
+        self.confirm(b, 1, done=False)
+        self.confirm(a, 2, "2030-03-04T10:00")
+        result = self.confirm(b, 1, "2030-03-04T11:00")
+        self.assertEqual(result["warning"], "")
+        self.assertEqual(self.trailer("R9025BDR")["parked_location_id"], self.L["Barbera"])
+
+    def test_back_dated_loading_leaves_the_trailers_as_they_are(self):
+        newer = self.order(self.mkn, "Dan", "R9025BDR", "Client C", "Client B", "2030-09-04T08:00", "2030-09-04T12:00")
+        self.confirm(newer, 1, "2030-09-04T08:00")
+        older = self.order(self.mkn, "Dan", "E0309F", "Barbera", "Client A", "2030-09-03T08:00", "2030-09-03T12:00")
+        result = self.confirm(older, 1, "2030-09-03T08:00")
+        self.assertIn(f"1812MKN already has later confirmed stops ({self.number(newer)})", result["warning"])
+        self.assertEqual(self.truck_trailer(self.mkn), self.T["R9025BDR"])  # the newest event wins
+        self.assertIsNone(self.trailer("R9025BDR")["parked_location_id"])
+        self.assertEqual(app.item(self.db, "orders", older)["status"], "In transit")  # the confirmation itself went through
+
+    def test_impossible_overlaps_are_refused_shuttles_only_warned(self):
+        first = self.order(self.mkn, "Dan", "R9025BDR", "Client A", "Client B", "2030-04-01T08:00", "2030-04-01T12:00")
+        with self.assertRaisesRegex(ValueError, f"1812MKN is on {self.number(first)} with trailer R9025BDR at that time"):
+            self.order(self.mkn, "Dan", "E0309F", "Barbera", "Client C", "2030-04-01T09:00", "2030-04-01T11:00")
+        with self.assertRaisesRegex(ValueError, f"Dan drives 1812MKN on {self.number(first)} at that time"):
+            self.order(self.aaa, "Dan", "X2", "Barbera", "Client C", "2030-04-01T09:00", "2030-04-01T11:00")
+        with self.assertRaisesRegex(ValueError, f"Trailer R9025BDR is already on {self.number(first)}"):
+            self.order(self.aaa, "Ion", "R9025BDR", "Barbera", "Client C", "2030-04-01T09:00", "2030-04-01T11:00")
+        # A local shuttle (same tractor, same trailer, planned in parallel): saved, with the overlap shown.
+        shuttle = self.order(self.mkn, "Dan", "R9025BDR", "Barbera", "Client C", "2030-04-01T09:00", "2030-04-01T11:00")
+        self.assertEqual(orders.order_overlaps(self.db, shuttle), [self.number(first)])
+        # Drag and new ETA: the same rules, refused before anything changes.
+        other = self.order(self.aaa, "Ion", "X2", "Barbera", "Client C", "2030-04-02T08:00", "2030-04-02T12:00")
+        later = self.order(self.mkn, "Dan", "X2", "Barbera", "Client C", "2030-04-03T08:00", "2030-04-03T12:00")
+        with self.assertRaisesRegex(ValueError, f"trailer X2 is already on {self.number(other)}"):
+            orders.move_order(self.db, {"order_id": later, "minutes": -24 * 60})
+        with self.assertRaisesRegex(ValueError, f"trailer X2 is already on {self.number(later)}"):
+            orders.update_stop_eta(self.db, {"order_id": other, "seq": 1, "planned_at": "2030-04-03T09:00"})
+        busy = self.order(self.mkn, "Dan", "E0309F", "Barbera", "Client C", "2030-04-04T08:00", "2030-04-04T12:00")
+        with self.assertRaisesRegex(ValueError, f"1812MKN is on {self.number(busy)} with trailer E0309F"):
+            orders.move_order(self.db, {"order_id": later, "minutes": 24 * 60, "end": True})  # longer, into the next trip
+        self.assertEqual(app.item(self.db, "orders", later)["pickup_at"][:16], "2030-04-03T08:00")
+        self.assertEqual(app.item(self.db, "orders", other)["pickup_at"][:16], "2030-04-02T08:00")
+        # A driver's own delay report is a fact: saved, with only the warning.
+        self.assertIn("overlaps", orders.update_stop_eta(self.db, {"order_id": other, "seq": 1, "planned_at": "2030-04-03T09:00"},
+                                                         refuse=False)["warning"])
+
+    def test_trailer_busy_until_its_swap_and_while_it_waits_for_the_next_tractor(self):
+        self.order(self.mkn, "Dan", "R9025BDR", "Client A", "Client B", "2030-05-01T08:00", "2030-05-01T20:00",
+                   via=[{"kind": "Trailer swap", "location_id": self.L["Barbera"], "pick_trailer_id": self.T["X1"],
+                         "arrive_at": "2030-05-01T16:00"}])
+        with self.assertRaisesRegex(ValueError, "Trailer R9025BDR is already on"):  # still on 1812MKN before the swap
+            self.order(self.aaa, "Ion", "R9025BDR", "Barbera", "Client C", "2030-05-01T09:00", "2030-05-01T11:00")
+        self.order(self.aaa, "Ion", "R9025BDR", "Barbera", "Client C", "2030-05-01T17:00", "2030-05-01T19:00")  # dropped at 16:00
+        relay = self.order(self.aaa, "Ion", "E0309F", "Client A", "Client B", "2030-06-01T08:00", "2030-06-02T18:00",
+                           via=[{"kind": "Tractor change", "location_id": self.L["Base"], "arrive_at": "2030-06-01T14:00"}])
+        self.confirm(relay, 1, "2030-06-01T08:00")
+        self.confirm(relay, 2, "2030-06-01T14:00")  # left loaded at the base, no tractor yet
+        for truck, driver in ((self.mkn, "Dan"), (self.aaa, "Ion")):
+            with self.assertRaisesRegex(ValueError, f"Trailer E0309F is already on {self.number(relay)}"):
+                self.order(truck, driver, "E0309F", "Base", "Client C", "2030-06-05T08:00", "2030-06-05T12:00")
+        # The order that picks it up is the exception.
+        self.order(self.mkn, "Dan", "E0309F", "Base", "Client B", "2030-06-05T08:00", "2030-06-05T12:00", trailer_pickup="1")
+
+    def test_daily_planning_overlap_map(self):
+        first = self.order(self.mkn, "Dan", "R9025BDR", "Client A", "Client B", "2030-04-01T08:00", "2030-04-01T12:00")
+        shuttle = self.order(self.mkn, "Dan", "R9025BDR", "Barbera", "Client C", "2030-04-01T09:00", "2030-04-01T11:00")
+        alone = self.order(self.aaa, "Ion", "X2", "Barbera", "Client C", "2030-04-01T09:00", "2030-04-01T11:00")
+        found = orders.overlap_map(self.db)
+        self.assertEqual((found[first], found[shuttle]), ([self.number(shuttle)], [self.number(first)]))
+        self.assertNotIn(alone, found)
+
+    def test_confirmation_time_not_in_the_future(self):
+        order = self.order(self.mkn, "Dan", "R9025BDR", "Client A", "Client B", "2030-04-01T08:00", "2030-04-01T12:00")
+        with patch.object(orders, "now_utc", return_value=app.parse_time("2030-04-01T12:00")):
+            with self.assertRaisesRegex(ValueError, "cannot be in the future"):
+                self.confirm(order, 1, "2030-04-01T12:20")
+            self.confirm(order, 1, "2030-04-01T12:10")  # within 15 minutes
+        # The driver page confirms with the time of now.
+        past = self.order(self.aaa, "Ion", "X2", "Client A", "Client B", "2026-12-01T08:00", "2026-12-01T12:00")
+        self.assertEqual(self.confirm(past, 1)["status"], "In transit")
+
+    def test_undo_loading_restores_the_trailers(self):
+        app.save_master(self.db, "trailers", {"id": self.T["E0309F"], "plate": "E0309F", "parked_location_id": self.L["Barbera"],
+                                              "parked_at": "2030-02-01T10:00"})
+        parked_at = self.trailer("E0309F")["parked_at"]
+        load = self.order(self.mkn, "Dan", "E0309F", "Barbera", "Client C", "2030-02-03T08:00", "2030-02-03T12:00")
+        self.confirm(load, 1, "2030-02-03T08:00")
+        self.assertEqual((self.truck_trailer(self.mkn), self.trailer("R9025BDR")["parked_location_id"]),
+                         (self.T["E0309F"], self.L["Barbera"]))
+        self.confirm(load, 1, done=False)
+        self.assertEqual(self.truck_trailer(self.mkn), self.T["R9025BDR"])
+        self.assertIsNone(self.trailer("R9025BDR")["parked_location_id"])
+        self.assertEqual((self.trailer("E0309F")["parked_location_id"], self.trailer("E0309F")["parked_at"]),
+                         (self.L["Barbera"], parked_at))
+
+    def test_trailer_taken_from_another_tractor_says_so_and_undo_gives_it_back(self):
+        load = self.order(self.mkn, "Dan", "X2", "Barbera", "Client C", "2030-02-03T08:00", "2030-02-03T12:00")
+        result = self.confirm(load, 1, "2030-02-03T08:00")
+        self.assertIn("X2 was on 2000AAA; 2000AAA now has no trailer.", result["message"])
+        self.assertIsNone(self.truck_trailer(self.aaa))
+        self.confirm(load, 1, done=False)
+        self.assertEqual((self.truck_trailer(self.aaa), self.truck_trailer(self.mkn)), (self.T["X2"], self.T["R9025BDR"]))
+
+    def test_undo_after_tractor_change_undoes_the_pickup(self):
+        relay = self.order(self.mkn, "Dan", "R9025BDR", "Client A", "Client B", "2030-05-03T08:00", "2030-05-04T18:00",
+                           via=[{"kind": "Tractor change", "location_id": self.L["Base"], "arrive_at": "2030-05-03T14:00"}])
+        self.confirm(relay, 1, "2030-05-03T08:00")
+        self.confirm(relay, 2, "2030-05-03T14:00")
+        left = (self.trailer("R9025BDR")["parked_location_id"], self.trailer("R9025BDR")["parked_at"])
+        orders.assign_tractor(self.db, {"order_id": relay, "seq": 2, "truck_id": self.aaa, "pickup_at": "2030-05-04T08:00"})
+        self.confirm(relay, 3, "2030-05-04T17:00")  # the delivery: the parked trailer was picked up
+        self.assertEqual(self.truck_trailer(self.aaa), self.T["R9025BDR"])
+        self.assertEqual(self.trailer("X2")["parked_location_id"], self.L["Base"])
+        self.confirm(relay, 3, done=False)
+        self.assertIsNone(app.order_stop_rows(self.db, relay)[1]["picked_up_at"])
+        self.assertEqual((self.trailer("R9025BDR")["parked_location_id"], self.trailer("R9025BDR")["parked_at"]), left)
+        self.assertEqual(self.truck_trailer(self.aaa), self.T["X2"])
+        self.assertIsNone(self.trailer("X2")["parked_location_id"])
+        orders.assign_tractor(self.db, {"order_id": relay, "seq": 2, "truck_id": self.aaa, "pickup_at": "2030-05-04T09:00"})
+
+    def test_full_edit_keeps_the_tractor_change_assignment(self):
+        data = {"truck_id": self.mkn, "driver_id": self.D["Dan"], "trailer_id": self.T["R9025BDR"], "loading_id": self.L["Client A"],
+                "unloading_id": self.L["Client B"], "pickup_at": "2030-08-02T08:00", "route_mode": "manual", "distance_km": 10,
+                "driving_hours": 0, "loading_hours": 1, "unloading_hours": 1, "clock": {}, "timing": "manual",
+                "unloading_arrive_at": "2030-08-03T18:00",
+                "via": [{"kind": "Tractor change", "location_id": self.L["Base"], "arrive_at": "2030-08-02T14:00"}]}
+        order = app.create_order(self.db, data)
+        orders.assign_tractor(self.db, {"order_id": order, "seq": 2, "truck_id": self.aaa, "pickup_at": "2030-08-03T08:00"})
+        before = app.order_stop_rows(self.db, order)[1]
+        app.create_order(self.db, {**data, "id": order, "notes": "edited"})
+        after = app.order_stop_rows(self.db, order)[1]
+        self.assertEqual([after[k] for k in ("truck_id", "driver_id", "pickup_at")],
+                         [before[k] for k in ("truck_id", "driver_id", "pickup_at")])
+        self.assertEqual(after["truck_id"], self.aaa)
+
+    def test_tractors_page_trailer_and_driver_changes(self):
+        trip = self.order(self.mkn, "Dan", "R9025BDR", "Client A", "Client B", "2030-07-01T08:00", "2030-07-01T12:00")
+        self.confirm(trip, 1, "2030-07-01T08:00")
+        self.confirm(trip, 2, "2030-07-01T12:00")
+        truck = lambda truck_id, **extra: {**app.item(self.db, "trucks", truck_id), **extra}
+        notes = []
+        app.save_master(self.db, "trucks", truck(self.mkn, trailer_id=self.T["E0309F"]), notes)
+        self.assertEqual(self.trailer("R9025BDR")["parked_location_id"], self.L["Client B"])  # its last confirmed stop
+        self.assertIn("R9025BDR is parked in Valencia", notes[0])
+        notes = []
+        app.save_master(self.db, "trucks", truck(self.aaa, trailer_id=self.T["X1"]), notes)  # no confirmed stop: no position
+        self.assertIsNone(self.trailer("X2")["parked_location_id"])
+        self.assertIn("X2 has no position now", notes[0])
+        notes = []
+        app.save_master(self.db, "trailers", {"id": self.T["X1"], "plate": "X1", "parked_location_id": self.L["Base"]}, notes)
+        self.assertIsNone(self.truck_trailer(self.aaa))
+        self.assertEqual(notes, ["X1 was on 2000AAA; 2000AAA now has no trailer."])
+        # A new driver for 2000AAA who already drives 1812MKN at the same time: saved, with the warning.
+        self.order(self.mkn, "Dan", "E0309F", "Client A", "Client B", "2030-07-02T08:00", "2030-07-02T12:00")
+        moved = self.order(self.aaa, "Ion", "", "Client A", "Client B", "2030-07-02T08:00", "2030-07-02T12:00")
+        notes = []
+        app.save_master(self.db, "trucks", truck(self.aaa, driver_id=self.D["Dan"]), notes)
+        self.assertEqual(app.item(self.db, "orders", moved)["driver_id"], self.D["Dan"])
+        self.assertTrue(any(f"Dan now drives {self.number(moved)}" in note and "1812MKN" in note for note in notes), notes)
+
+
+if __name__ == "__main__":
+    unittest.main()

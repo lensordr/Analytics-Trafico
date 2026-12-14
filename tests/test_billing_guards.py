@@ -8,6 +8,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app
 import billing
+import orders
 from storage import connect, initialize
 
 
@@ -16,6 +17,10 @@ class BillingGuardTests(unittest.TestCase):
         here = patch.object(app.routing, "api_key", return_value="")  # no live HERE calls
         here.start()
         self.addCleanup(here.stop)
+        # The trips are in 2030: confirmations up to then are not "in the future" for these tests.
+        clock = patch.object(orders, "now_utc", return_value=app.parse_time("2031-01-01T00:00"))
+        clock.start()
+        self.addCleanup(clock.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.database = Path(self.temp.name) / "test.sqlite3"

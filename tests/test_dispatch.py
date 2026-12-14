@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app
+import orders
 import photos
 from planner import Clock, parse_time, stamp, trip_plan, week_key
 from storage import connect, initialize, rows
@@ -52,11 +53,15 @@ class DispatchTests(unittest.TestCase):
         here = patch.object(app.routing, "api_key", return_value="")
         here.start()
         self.addCleanup(here.stop)
+        # The trips are in 2030: confirmations up to then are not "in the future" for these tests.
+        clock = patch.object(orders, "now_utc", return_value=app.parse_time("2031-01-01T00:00"))
+        clock.start()
+        self.addCleanup(clock.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.database = Path(self.temp.name)/"test.sqlite3"
         initialize(self.database)
         with connect(self.database) as db:
-            self.trailer = app.save_master(db,"trailers",{"plate":"TR-001"})
+            self.trailer =app.save_master(db,"trailers",{"plate":"TR-001"})
             self.driver = app.save_master(db,"drivers",{"name":"Test Driver","carrier":"Test Carrier"})
             self.a = app.save_master(db,"locations",{"company":"Warehouse A","city":"Madrid","postal_code":"28001","country":"Spain","lat":40.42,"lon":-3.68})
             self.b = app.save_master(db,"locations",{"company":"Warehouse B","city":"Paris","postal_code":"75001","country":"France","lat":48.86,"lon":2.34})
@@ -952,8 +957,12 @@ class DispatchTests(unittest.TestCase):
         relay = lambda pickup: self.manual_payload(truck_id=other,driver_id=other_driver,trailer_id=self.trailer,trailer="",
                                                    loading_id=base,pickup_at=pickup,unloading_arrive_at="2030-01-09T15:00")
         with connect(self.database) as db:
-            # No time limit from the first order: the dispatcher decides when the other tractor takes it.
-            app.create_order(db,relay("2030-01-07T12:00"))
+            # TR-001 is on the first tractor from its loading until the swap (14:00): not before then.
+            with self.assertRaisesRegex(ValueError,"Trailer TR-001 is already on"):
+                app.create_order(db,relay("2030-01-07T12:00"))
+        with connect(self.database) as db:
+            # After the swap no time limit from the first order: the dispatcher decides when the other tractor takes it.
+            app.create_order(db,relay("2030-01-07T15:00"))
         with connect(self.database) as db:
             # The trailer picked up at the swap stays busy with the first tractor until it is free: a trailer is on one
             # trip at a time, so another tractor cannot take it then.

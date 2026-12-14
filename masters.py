@@ -188,7 +188,21 @@ def set_truck_order(db, data):
     return {"message": "Order of the tractors saved."}
 
 
-def save_master(db, kind, data):
+def last_place(db, truck_id):
+    """The tractor's last known place: the place of its last confirmed stop (None when it has none)."""
+    from orders import bringing_truck, truck_orders  # orders imports this module
+    best = None
+    for order, stops in truck_orders(db, truck_id, "id IN (SELECT order_id FROM order_stops WHERE status='Done')"):
+        for stop in stops:
+            if stop["status"] == "Done" and stop["done_at"] and bringing_truck(order, stops, stop) == truck_id:
+                if best is None or parse_time(stop["done_at"]) > best[0]:
+                    best = (parse_time(stop["done_at"]), stop["location_id"])
+    return item(db, "locations", best[1]) if best else None
+
+
+def save_master(db, kind, data, notes=None):
+    """`notes`: a list that gets the messages for the office (trailers parked or taken off, overlaps)."""
+    notes = [] if notes is None else notes
     if kind == "drivers":
         document = text(data, "dni_nie", False, 30).upper()
         if "dni_nie" not in data and data.get("id"):
@@ -276,15 +290,41 @@ def save_master(db, kind, data):
             if booked and any(values[key] != row[key] for key in ("company","city","postal_code","country","address")):
                 raise ValueError("This location is used by an order. Add a new location to preserve order history. Coordinates can still be updated.")
         db.execute(f"UPDATE {kind} SET " + ",".join(f"{key}=?" for key in values) + " WHERE id=?", (*values.values(), row["id"]))
+        if kind == "trucks" and row.get("trailer_id") and row["trailer_id"] != values["trailer_id"]:
+            # The trailer taken off by hand stays where the tractor was last seen (its last confirmed stop).
+            old = item(db, "trailers", row["trailer_id"])
+            place = None if old["parked_location_id"] else last_place(db, row["id"])
+            if old["parked_location_id"]:
+                pass  # it already has its place
+            elif place:
+                db.execute("UPDATE trailers SET parked_location_id=?, parked_at=? WHERE id=?",
+                           (place["id"], stamp(datetime.now(UTC).replace(second=0, microsecond=0)), old["id"]))
+                notes.append(f"{old['plate']} is parked in {place['city']} ({place['company']}), the last confirmed stop of {values['plate']}.")
+            else:
+                notes.append(f"{old['plate']} has no position now ({values['plate']} has no confirmed stop): set where it is "
+                             "under Trailers.")
+        if kind == "trailers" and values.get("parked_location_id"):
+            # Parked by hand: no longer on a tractor.
+            for truck in db.execute("SELECT plate FROM trucks WHERE trailer_id=?", (row["id"],)).fetchall():
+                notes.append(f"{values['plate']} was on {truck['plate']}; {truck['plate']} now has no trailer.")
+            db.execute("UPDATE trucks SET trailer_id=NULL, trailer='' WHERE trailer_id=?", (row["id"],))
         if kind == "trucks" and values["driver_id"] and values["driver_id"] != row.get("driver_id"):
             # The tractor's new driver also drives its trips not started yet: its planned orders and the trailers it
             # still has to pick up at a tractor change (that driver gets a new link).
             driver = item(db, "drivers", values["driver_id"])
+            moved = [r["id"] for r in db.execute("SELECT id FROM orders WHERE truck_id=? AND status='Planned' AND driver_id IS NOT ?",
+                                                 (row["id"], driver["id"]))]
             db.execute("UPDATE orders SET driver_id=?, driver_name=?, carrier=? WHERE truck_id=? AND status='Planned' "
                        "AND driver_id IS NOT ?", (driver["id"], driver["name"], driver["carrier"], row["id"], driver["id"]))
             db.execute("UPDATE order_stops SET driver_id=?, driver_token=NULL WHERE kind='Tractor change' AND truck_id=? "
                        "AND picked_up_at IS NULL AND driver_id IS NOT ? AND order_id IN "
                        "(SELECT id FROM orders WHERE status IN ('Planned', 'In transit'))", (driver["id"], row["id"], driver["id"]))
+            from orders import saved_problems  # orders imports this module
+            for order_id in moved:
+                refused = saved_problems(db, order_id)[0]
+                if refused:
+                    trip = item(db, "orders", order_id)["number"]
+                    notes.append(f"{driver['name']} now drives {trip}, but " + "; ".join(refused) + ": change one of them.")
         if kind == "trailers":
             db.execute("UPDATE trucks SET trailer=? WHERE trailer_id=?", (values["plate"],row["id"]))
         return row["id"]

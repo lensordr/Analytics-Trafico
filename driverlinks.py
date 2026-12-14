@@ -145,7 +145,7 @@ def report_delay(db, order, stop, delay, now=None):
         raise ValueError("Choose how late you are.")
     if stop["kind"] in WORK_KINDS:
         new = working_start(new)
-    update_stop_eta(db, {"order_id": order["id"], "seq": stop["seq"], "planned_at": stamp(new)})
+    update_stop_eta(db, {"order_id": order["id"], "seq": stop["seq"], "planned_at": stamp(new)}, refuse=False)  # a fact
     db.execute("INSERT OR REPLACE INTO eta_reports (order_id, seq, reported_at, delay, new_at) VALUES (?,?,?,?,?)",
                (order["id"], stop["seq"], stamp(now), delay, stamp(new)))
     return new

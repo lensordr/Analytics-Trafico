@@ -174,6 +174,9 @@ def journey_stops(db, data, create=False):
               "handling_hours": number(data, "loading_hours", DEFAULT_HANDLING_HOURS, 0, 6),
               "material": chosen_material(db, data.get("material_id")),
               "weight_kg": weight(data, "loading_weight_kg", "Loading")}]
+    saved_changes = {row["seq"]: row for row in db.execute(
+        "SELECT seq, truck_id, driver_id, pickup_at FROM order_stops WHERE order_id=? AND kind='Tractor change'",
+        (data["id"],))} if data.get("id") else {}
     for index, extra in enumerate(via, start=2):
         if not isinstance(extra, dict):
             raise ValueError("Invalid extra stop.")
@@ -197,9 +200,15 @@ def journey_stops(db, data, create=False):
             stop["pick"] = picked
         if kind == "Tractor change":
             # The same trailer (and its load) goes on with another tractor; it can be chosen later.
-            truck = item(db, "trucks", extra["truck_id"]) if extra.get("truck_id") else None
-            driver_id = extra.get("driver_id") or (truck["driver_id"] if truck else None)
+            # A full Edit keeps the saved tractor, driver and pickup time of this stop when the form does not send them.
+            saved = saved_changes.get(index)
+            truck_id = extra.get("truck_id") if "truck_id" in extra or not saved else saved["truck_id"]
+            truck = item(db, "trucks", truck_id) if truck_id else None
+            driver_id = extra.get("driver_id") if "driver_id" in extra or not saved else saved["driver_id"]
+            driver_id = driver_id or (truck["driver_id"] if truck else None)
             stop["truck"], stop["driver"] = truck, item(db, "drivers", driver_id) if driver_id else None
+            if saved and truck and saved["truck_id"] == truck["id"]:
+                stop["pickup_at"] = saved["pickup_at"]
         stops.append(stop)
     stops.append({"kind": "Unloading", "location": item(db, "locations", data.get("unloading_id")),
                   "handling_hours": number(data, "unloading_hours", DEFAULT_HANDLING_HOURS, 0, 6),
@@ -411,42 +420,179 @@ def missing_leg(origin, destination, truck):
     return km, round(km / EMPTY_SPEED, 2), "straight-line estimate"
 
 
+FOREVER = datetime.max.replace(tzinfo=UTC)  # a loaded trailer waiting for its next tractor: busy until picked up
+
+
+def swap_spans(trailer_id, plate, start, end, swaps):
+    """The trailers one order keeps busy: [(trailer_id, plate, start, end)]. The starting trailer is busy from the pickup
+    until it is dropped at the first swap (`swaps`: [(at, pick_trailer_id, pick_plate)] in order), the trailer picked up
+    there until the next swap, and the last one until the order ends."""
+    current, since, result = (trailer_id, plate or ""), start, []
+    for at, pick_id, pick_plate in swaps:
+        result.append((*current, since, at))
+        current, since = (pick_id, pick_plate or ""), at
+    result.append((*current, since, end))
+    return [span for span in result if span[0] or span[1]]
+
+
+def confirmed_times(db):
+    """Completed orders count with their confirmed times: {order_id: (loaded_at, delivered_at)}."""
+    return {row["id"]: (row["loaded"], row["delivered_at"]) for row in db.execute(
+        "SELECT o.id, o.delivered_at, s.done_at AS loaded FROM orders o JOIN order_stops s ON s.order_id=o.id AND s.seq=1 "
+        "WHERE o.status='Completed' AND s.done_at IS NOT NULL")}
+
+
+def order_window(order, confirmed):
+    """pickup_at → available_at; a completed order from its confirmed loading to its confirmed delivery."""
+    start, end = parse_time(order["pickup_at"]), parse_time(order["available_at"])
+    if order["id"] in confirmed:
+        loaded, delivered = confirmed[order["id"]]
+        start, end = parse_time(loaded), parse_time(delivered) if delivered else end
+    return start, max(start, end)
+
+
 def trailer_spans(db):
-    """The trailers each order keeps busy, per order: [(trailer_id, plate, start, end)].
-    A trailer dropped at a swap is not kept busy by that order at all (no time limit): a loaded trailer left at the
-    base can go out with another tractor whenever the dispatcher plans it. The trailer picked up at the swap is busy
-    from the swap until the order ends."""
+    """The trailers each order keeps busy, per order: [(trailer_id, plate, start, end, waiting)].
+    The starting trailer is busy from the pickup until a trailer swap drops it; the trailer picked up there from the swap.
+    A loaded trailer left at a confirmed tractor change and not picked up yet (`waiting`) stays busy until it is picked up."""
     swaps = {}
-    for row in db.execute("SELECT order_id, seq, planned_at, done_at, drop_trailer_id, drop_trailer, pick_trailer_id, pick_trailer "
+    for row in db.execute("SELECT order_id, planned_at, done_at, pick_trailer_id, pick_trailer "
                           "FROM order_stops WHERE kind='Trailer swap' ORDER BY order_id, seq"):
-        swaps.setdefault(row["order_id"], []).append(row)
+        swaps.setdefault(row["order_id"], []).append((parse_time(row["done_at"] or row["planned_at"]), row["pick_trailer_id"],
+                                                       row["pick_trailer"]))
+    waiting = {}
+    for row in db.execute("SELECT order_id, done_at FROM order_stops WHERE kind='Tractor change' AND status='Done' "
+                          "AND picked_up_at IS NULL AND done_at IS NOT NULL"):
+        waiting.setdefault(row["order_id"], []).append(parse_time(row["done_at"]))
+    confirmed = confirmed_times(db)
     spans = {}
-    for order in db.execute("SELECT id, trailer_id, trailer, pickup_at, available_at FROM orders WHERE status!='Cancelled'"):
-        current, since, result = (order["trailer_id"], order["trailer"] or ""), parse_time(order["pickup_at"]), []
-        # The starting trailer is free of this order once it is dropped at a swap.
-        for swap in swaps.get(order["id"], []):
-            at = parse_time(swap["done_at"] or swap["planned_at"])
-            current, since = (swap["pick_trailer_id"], swap["pick_trailer"] or ""), at
-        result.append((*current, since, parse_time(order["available_at"])))
-        spans[order["id"]] = [span for span in result if span[0] or span[1]]
+    for order in db.execute("SELECT id, status, trailer_id, trailer, pickup_at, available_at FROM orders WHERE status!='Cancelled'"):
+        start, end = order_window(order, confirmed)
+        result = [(*span, False) for span in swap_spans(order["trailer_id"], order["trailer"], start, end, swaps.get(order["id"], []))]
+        if order["status"] != "Completed":
+            for left in waiting.get(order["id"], []):
+                held = next((span for span in result if span[2] <= left <= span[3]), None)
+                if held:
+                    result.append((held[0], held[1], left, FOREVER, True))
+        spans[order["id"]] = result
     return spans
 
 
-def trailer_clash(db, trailer_ids, plate, start, end, truck_id, exclude=0):
+def same_trailer(one, other):
+    """Two spans name the same trailer (by id, else by plate)."""
+    return bool((one[0] and one[0] == other[0]) or (one[1] and other[1] and one[1].casefold() == other[1].casefold()))
+
+
+def trailer_clash(db, trailer_ids, plate, start, end, truck_id, exclude=0, mine=None, pickup=False):
     """Orders of another tractor that use one of these trailers at the same time: a trailer is on one trip at a time
-    (the same tractor may plan its next load before the previous one is unloaded)."""
-    wanted = {value for value in trailer_ids if value}
-    plate = (plate or "").casefold()
+    (the same tractor may plan its next load before the previous one is unloaded). `mine`: this order's own trailer
+    spans (else these trailers over the whole order). A loaded trailer waiting at a tractor change is busy for every
+    tractor until it is picked up; only an order that picks it up (`pickup`) may use it then."""
+    if mine is None:
+        mine = [(value, "", start, end) for value in trailer_ids if value] + ([(None, plate, start, end)] if plate else [])
     trucks = {row["id"]: (row["number"], row["truck_id"]) for row in db.execute(
         "SELECT id, number, truck_id FROM orders WHERE status!='Cancelled' AND id!=?", (exclude,))}
     found = []
     for order_id, spans in trailer_spans(db).items():
-        if order_id not in trucks or trucks[order_id][1] == truck_id:
+        if order_id not in trucks:
             continue
-        if any((tid in wanted or (plate and text_plate.casefold() == plate)) and start < b and end > a
-               for tid, text_plate, a, b in spans):
-            found.append(trucks[order_id][0])
+        for span in spans:
+            waiting = span[4]
+            if (waiting and pickup) or (not waiting and trucks[order_id][1] == truck_id):
+                continue
+            if any(same_trailer(own, span) and own[2] < span[3] and own[3] > span[2] for own in mine):
+                found.append(trucks[order_id][0])
+                break
     return found
+
+
+def plan_problems(db, segments, spans, exclude=0):
+    """Clashes of an order's tractor parts `segments` [(truck_id, driver_id, start, end)] and trailer `spans` with the
+    other orders: (refused, warned). Refused (impossible): the same tractor at the same time with a different trailer;
+    the same driver on another tractor. Warned: the same tractor with the same trailer (local shuttles planned in
+    parallel on purpose), or a trip without a trailer."""
+    plates = {row["id"]: row["plate"] for row in db.execute("SELECT id, plate FROM trucks")}
+    names = {row["id"]: row["name"] for row in db.execute("SELECT id, name FROM drivers")}
+    theirs_all = trailer_spans(db)
+    during = lambda items, lo, hi: [s for s in items if s[2] < hi and s[3] > lo and not (len(s) > 4 and s[4])]
+    refused, warned = [], []
+    for order_id, (number, parts) in all_segments(db, exclude).items():
+        for truck, driver, start, end in segments:
+            for other in parts:
+                lo, hi = max(start, other[2]), min(end, other[3])
+                if lo >= hi:
+                    continue
+                if truck and truck == other[0]:
+                    mine, theirs = during(spans, lo, hi), during(theirs_all.get(order_id, []), lo, hi)
+                    if mine and theirs and not any(same_trailer(m, t) for m in mine for t in theirs):
+                        refused.append(f"{plates.get(truck, '?')} is on {number} with trailer {theirs[0][1] or '?'} at that time")
+                    else:
+                        warned.append(number)
+                elif driver and driver == other[1]:
+                    refused.append(f"{names.get(driver, '?')} drives {plates.get(other[0], 'another tractor')} on {number} at that time")
+    return list(dict.fromkeys(refused)), list(dict.fromkeys(warned))
+
+
+def refuse_clashes(refused, number=""):
+    if refused:
+        raise ValueError(f"{number + ': ' if number else ''}{'; '.join(refused)}. That is not possible: "
+                         "change the times, the tractor, the trailer or the driver.")
+
+
+def saved_problems(db, order_id):
+    """(refused, warned) of a saved order as it is now, against the other orders: what its next save would refuse."""
+    order = item(db, "orders", order_id)
+    stops = order_stop_rows(db, order_id)
+    start, end = order_window(order, confirmed_times(db))
+    mine = swap_spans(order["trailer_id"], order["trailer"], start, end,
+                      [(parse_time(s["done_at"] or s["planned_at"]), s["pick_trailer_id"], s["pick_trailer"])
+                       for s in stops if s["kind"] == "Trailer swap"])
+    busy = trailer_clash(db, [], "", start, end, order["truck_id"], order_id, mine=mine, pickup=bool(order.get("trailer_pickup")))
+    refused, warned = plan_problems(db, stored_segments({**order, "pickup_at": stamp(start), "available_at": stamp(end)}, stops),
+                                    mine, order_id)
+    return [f"trailer {order['trailer'] or '?'} is on {number} (another tractor) at that time" for number in busy] + refused, warned
+
+
+def refuse_moved_clashes(db, order, stops, start, end):
+    """An order moved (drag, new ETA, longer/shorter): the impossible clashes refuse it, before anything is written."""
+    moved = {**order, "pickup_at": stamp(start), "available_at": stamp(end)}
+    mine = swap_spans(order["trailer_id"], order["trailer"], start, end,
+                      [(parse_time(s["done_at"] or s["planned_at"]), s["pick_trailer_id"], s["pick_trailer"])
+                       for s in stops if s["kind"] == "Trailer swap"])
+    busy = trailer_clash(db, [], "", start, end, order["truck_id"], order["id"], mine=mine, pickup=bool(order.get("trailer_pickup")))
+    if busy:
+        raise ValueError(f"{order['number']}: trailer {order['trailer'] or ''} is already on {', '.join(busy)} at that time "
+                         "(with another tractor). Change the times.")
+    refuse_clashes(plan_problems(db, stored_segments(moved, stops), mine, order["id"])[0], order["number"])
+
+
+def overlap_map(db):
+    """Daily planning ⚠: {order_id: [numbers of the other orders using the same tractor, driver or trailer at the same
+    time]} for every active order (shuttles included). Two trips both delivered are history: no ⚠."""
+    lanes = {}
+    for order_id, (number, parts) in all_segments(db).items():
+        for truck, driver, start, end, *_ in parts:
+            for key in (("truck", truck), ("driver", driver)):
+                if key[1]:
+                    lanes.setdefault(key, []).append((start, end, order_id, number))
+    rows = list(db.execute("SELECT id, number, status FROM orders WHERE status!='Cancelled'"))
+    numbers = {row["id"]: row["number"] for row in rows}
+    done = {row["id"] for row in rows if row["status"] == "Completed"}
+    for order_id, spans in trailer_spans(db).items():
+        for tid, plate, start, end, _ in spans:
+            key = ("trailer", tid) if tid else ("plate", plate.casefold())
+            lanes.setdefault(key, []).append((start, end, order_id, numbers.get(order_id, "")))
+    found = {}
+    for items in lanes.values():
+        items.sort(key=lambda x: x[0])
+        for index, (start, end, order_id, number) in enumerate(items):
+            for other in items[index + 1:]:
+                if other[0] >= end:
+                    break
+                if other[2] != order_id and other[1] > start and not (order_id in done and other[2] in done):
+                    found.setdefault(order_id, set()).add(other[3])
+                    found.setdefault(other[2], set()).add(number)
+    return {order_id: sorted(values) for order_id, values in found.items()}
 
 
 def tractor_segments(order, stops):
@@ -471,9 +617,12 @@ def all_segments(db, exclude=0):
     for row in db.execute("SELECT * FROM order_stops WHERE kind='Tractor change' ORDER BY order_id, seq"):
         changes.setdefault(row["order_id"], []).append({key.lower(): row[key] for key in row.keys()})
     result = {}
+    confirmed = confirmed_times(db)  # a completed order: its confirmed loading → delivery
     for row in db.execute("SELECT id, number, truck_id, driver_id, pickup_at, available_at FROM orders "
                           "WHERE status!='Cancelled' AND id!=?", (exclude,)):
-        result[row["id"]] = (row["number"], tractor_segments(dict(row), changes.get(row["id"], [])))
+        start, end = order_window(row, confirmed)
+        order = {**dict(row), "pickup_at": stamp(start), "available_at": stamp(end)}
+        result[row["id"]] = (row["number"], tractor_segments(order, changes.get(row["id"], [])))
     return result
 
 
@@ -489,7 +638,7 @@ def conflicts(db, truck, driver, trailer, start, end, exclude=0, trailer_id=None
         same = any(((t and t == other[0]) or (d and d == other[1])) and a < other[3] and b > other[2]
                    for t, d, a, b in mine for other in parts)
         same = same or any((tid in wanted or (plate and text_plate.casefold() == plate)) and start < b and end > a
-                           for tid, text_plate, a, b in spans.get(order_id, []))
+                           for tid, text_plate, a, b, _ in spans.get(order_id, []))
         if same:
             found.append(number)
     return found
@@ -499,7 +648,7 @@ def plan_segments(truck, driver, stops, plan):
     """Tractor parts of an order being saved (stops with their planned times)."""
     planned = [{"kind": stop["kind"], "seq": seq, "planned_at": times["start_at"], "planned_end_at": times["end_at"],
                 "done_at": None, "truck_id": (stop.get("truck") or {}).get("id"),
-                "driver_id": (stop.get("driver") or {}).get("id")}
+                "driver_id": (stop.get("driver") or {}).get("id"), "pickup_at": stop.get("pickup_at")}
                for seq, (stop, times) in enumerate(zip(stops, plan["stops"]), start=1)]
     order = {"truck_id": truck["id"], "driver_id": driver["id"], "pickup_at": plan["stops"][0]["start_at"],
              "available_at": plan["available_at"]}
@@ -517,15 +666,16 @@ def save_stops(db, order_id, stops, plan, tokens=None):
         drop, pick, material = stop.get("drop"), stop.get("pick"), stop.get("material")
         db.execute("""INSERT INTO order_stops (order_id, seq, kind, location_id, planned_at, planned_end_at,
                 handling_hours, leg_km, leg_hours, drop_trailer_id, drop_trailer, pick_trailer_id, pick_trailer,
-                material_id, material, weight_kg, truck_id, driver_id, driver_token)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                material_id, material, weight_kg, truck_id, driver_id, driver_token, pickup_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (order_id, seq, stop["kind"], stop["location"]["id"], times["start_at"], times["end_at"],
              stop["handling_hours"], stop["leg_km"], stop["leg_hours"],
              drop["id"] if drop else None, drop["plate"] if drop else "",
              pick["id"] if pick else None, pick["plate"] if pick else "",
              material["id"] if material else None, material_label(material) if material else "",
              stop.get("weight_kg"), (stop.get("truck") or {}).get("id"), (stop.get("driver") or {}).get("id"),
-             (tokens or {}).get(seq) if stop["kind"] == "Tractor change" else None))
+             (tokens or {}).get(seq) if stop["kind"] == "Tractor change" else None,
+             stop.get("pickup_at") if stop["kind"] == "Tractor change" else None))
 
 
 def repeat_pickup(db, order_id):
@@ -567,14 +717,20 @@ def create_order(db, data):
     trailer = trailer_item["plate"] if trailer_item else ""
     trailer_id = trailer_item["id"] if trailer_item else None
     picks = [stop["pick"]["id"] for stop in stops if stop.get("pick")]
+    segments = plan_segments(truck, driver, stops, plan)
     collision = conflicts(db, truck["id"], driver["id"], trailer, pickup, parse_time(plan["available_at"]), data.get("id",0),
-                          trailer_id=trailer_id, trailer_ids=picks, segments=plan_segments(truck, driver, stops, plan))
+                          trailer_id=trailer_id, trailer_ids=picks, segments=segments)
     # A trailer is on one trip at a time: another tractor's trip with the same trailer then blocks the order.
+    mine = swap_spans(trailer_id, trailer, pickup, parse_time(plan["available_at"]),
+                      [(parse_time(times["start_at"]), stop["pick"]["id"], stop["pick"]["plate"])
+                       for stop, times in zip(stops, plan["stops"]) if stop.get("pick")])
     busy_trailer = trailer_clash(db, [trailer_id, *picks], trailer, pickup, parse_time(plan["available_at"]), truck["id"],
-                                 data.get("id", 0))
+                                 data.get("id", 0), mine=mine,
+                                 pickup=data.get("trailer_pickup") in (True, 1, "1", "true", "on"))
     if busy_trailer:
         raise ValueError(f"Trailer {trailer or 'chosen'} is already on {', '.join(busy_trailer)} at that time "
                          "(with another tractor). Choose another trailer or change the times.")
+    refuse_clashes(plan_problems(db, segments, mine, data.get("id", 0))[0])
     # Manual times (freestyle planning by day): the next load may be planned before the previous one is unloaded;
     # the office sees a warning. Driving-rules orders stay strictly one after the other.
     if collision and uses_rules(plan):
@@ -651,19 +807,106 @@ def park_trailer(db, trailer_id, location_id, at):
         db.execute("UPDATE trailers SET parked_location_id=?, parked_at=? WHERE id=?", (location_id, at, trailer_id))
 
 
-def attach_trailer(db, truck_id, trailer_id, plates, place=None, at=None):
+def truck_orders(db, truck_id, where="1=1", params=()):
+    """Orders this tractor drives (its own, or a part taken at a tractor change), with their stops."""
+    found = [dict(row) for row in db.execute(
+        f"SELECT * FROM orders WHERE status!='Cancelled' AND {where} AND (truck_id=? OR id IN "
+        "(SELECT order_id FROM order_stops WHERE kind='Tractor change' AND truck_id=?))", (*params, truck_id, truck_id))]
+    stops = {}
+    if found:
+        for row in db.execute(f"SELECT * FROM order_stops WHERE order_id IN ({','.join('?' * len(found))}) ORDER BY order_id, seq",
+                              [o["id"] for o in found]):
+            stops.setdefault(row["order_id"], []).append(dict(row))
+    return [(o, stops.get(o["id"], [])) for o in found]
+
+
+def bringing_truck(order, stops, stop):
+    """The tractor that is there at a stop: at a tractor change, the one that brings the trailer."""
+    return segment_truck(order, stops, stop["seq"] - 1 if stop["kind"] == "Tractor change" else stop["seq"])
+
+
+def newer_confirmations(db, truck_id, at, order_id=0):
+    """Other orders on which this tractor already has a stop confirmed after `at` (a back-dated confirmation)."""
+    if not truck_id:
+        return []
+    found = []
+    for order, stops in truck_orders(db, truck_id, "id!=? AND id IN (SELECT order_id FROM order_stops WHERE status='Done' "
+                                     "AND substr(done_at, 1, 10)>=?)", (order_id or 0, stamp(at - timedelta(days=1))[:10])):
+        if any(s["status"] == "Done" and s["done_at"] and parse_time(s["done_at"]) > at and bringing_truck(order, stops, s) == truck_id
+               for s in stops):
+            found.append(order["number"])
+    return found
+
+
+def carried_by(db, truck_id, trailer_id, order_id=0):
+    """Another order in transit on which this tractor still has this trailer (loaded, not delivered yet)."""
+    for order, stops in truck_orders(db, truck_id, "status='In transit' AND id!=?", (order_id or 0,)):
+        pending = next((s for s in stops if s["status"] != "Done"), None)
+        before = next((s for s in stops if pending and s["seq"] == pending["seq"] - 1), None)
+        if not pending or (before and before["kind"] == "Tractor change" and not before.get("picked_up_at")):
+            continue  # left parked for the next tractor
+        if trailer_at(order, stops, pending["seq"]) == trailer_id and segment_truck(order, stops, pending["seq"] - 1) == truck_id:
+            return order["number"]
+    return None
+
+
+def attach_trailer(db, truck_id, trailer_id, plates, place=None, at=None, order_id=0):
     """The trailer is now physically on this tractor: not parked, and the tractor's current trailer. The trailer the
-    tractor had until now stays parked where it hooks the new one (`place`), so it is not lost."""
+    tractor had until now stays parked where it hooks the new one (`place`), so it is not lost — unless another trip in
+    transit of this tractor still carries it, or the tractor already has later confirmed stops (a back-dated
+    confirmation: the newest event wins and nothing moves). Returns notes for the office."""
+    notes = []
     if trailer_id:
         plate = plates[trailer_id]
         if place and truck_id:
+            later = newer_confirmations(db, truck_id, parse_time(at), order_id) if at else []
+            if later:
+                return [later_note(db, truck_id, later)]
             old = db.execute("SELECT trailer_id FROM trucks WHERE id=?", (truck_id,)).fetchone()
             if old and old[0] and old[0] != trailer_id:
-                park_trailer(db, old[0], place, at)
+                busy = carried_by(db, truck_id, old[0], order_id)
+                if busy:
+                    city = item(db, "locations", place)["city"]
+                    notes.append(f"{plates.get(old[0], '?')} is still on {busy}: it was not parked here. "
+                                 f"Add a Trailer swap if it really stayed at {city}.")
+                else:
+                    park_trailer(db, old[0], place, at)
         db.execute("UPDATE trailers SET parked_location_id=NULL, parked_at=NULL WHERE id=?", (trailer_id,))
         # A trailer is on one tractor at a time: another tractor that had it as current trailer loses it.
+        for other in db.execute("SELECT plate FROM trucks WHERE trailer_id=? AND id!=?", (trailer_id, truck_id)).fetchall():
+            notes.append(f"{plate} was on {other['plate']}; {other['plate']} now has no trailer.")
         db.execute("UPDATE trucks SET trailer_id=NULL, trailer='' WHERE trailer_id=? AND id!=?", (trailer_id, truck_id))
         db.execute("UPDATE trucks SET trailer_id=?, trailer=? WHERE id=?", (trailer_id, plate, truck_id))
+    return notes
+
+
+def later_note(db, truck_id, later):
+    plate = item(db, "trucks", truck_id)["plate"]
+    return (f"{plate} already has later confirmed stops ({', '.join(later)}): its trailer and the parked trailers "
+            "were left as they are.")
+
+
+def trailer_state(db):
+    """Each tractor's current trailer and each trailer's parking, to see what a confirmation changed."""
+    return ({row["id"]: row["trailer_id"] for row in db.execute("SELECT id, trailer_id FROM trucks")},
+            {row["id"]: [row["parked_location_id"], row["parked_at"]] for row in
+             db.execute("SELECT id, parked_location_id, parked_at FROM trailers")})
+
+
+def state_change(before, after):
+    trucks = {str(k): [before[0].get(k), v] for k, v in after[0].items() if before[0].get(k) != v}
+    trailers = {str(k): [before[1].get(k, [None, None]), v] for k, v in after[1].items() if before[1].get(k) != v}
+    return {"trucks": trucks, "trailers": trailers}
+
+
+def restore_state(db, saved, plates):
+    """Undo: put back what the confirmation changed, where nothing else changed it since."""
+    for truck, (old, new) in saved.get("trucks", {}).items():
+        db.execute("UPDATE trucks SET trailer_id=?, trailer=? WHERE id=? AND trailer_id IS ?",
+                   (old, plates.get(old, "") if old else "", int(truck), new))
+    for trailer, (old, new) in saved.get("trailers", {}).items():
+        db.execute("UPDATE trailers SET parked_location_id=?, parked_at=? WHERE id=? AND parked_location_id IS ? AND parked_at IS ?",
+                   (*old, int(trailer), *new))
 
 
 def segment_truck(order, stops, seq):
@@ -756,16 +999,17 @@ def relay_picked_up(db, data):
     if at < parse_time(stop["done_at"]):
         raise ValueError("The pickup cannot be before the trailer was parked.")
     begin_write(db)
-    pick_up_trailer(db, order, stops, stop, at)
+    notes = pick_up_trailer(db, order, stops, stop, at)
     truck = item(db, "trucks", stop["truck_id"])
-    return {"message": f"{truck['plate']} has the trailer now."}
+    return {"message": " ".join([f"{truck['plate']} has the trailer now.", *notes])}
 
 
 def pick_up_trailer(db, order, stops, stop, at):
     plates = {row["id"]: row["plate"] for row in db.execute("SELECT id, plate FROM trailers")}
     db.execute("UPDATE order_stops SET picked_up_at=? WHERE id=?", (stamp(at), stop["id"]))
     stop["picked_up_at"] = stamp(at)
-    attach_trailer(db, stop["truck_id"], trailer_at(order, stops, stop["seq"] + 1), plates, stop["location_id"], stamp(at))
+    return attach_trailer(db, stop["truck_id"], trailer_at(order, stops, stop["seq"] + 1), plates, stop["location_id"], stamp(at),
+                          order["id"])
 
 
 def shift_stops(db, order, stops, seq, new):
@@ -904,35 +1148,63 @@ def set_stop_status(db, data):
         earlier = [parse_time(s["done_at"]) for s in stops if s["seq"] < seq and s["done_at"]]
         if earlier and at < max(earlier):
             raise ValueError("The confirmation time cannot be before the previous stop.")
+        if at > now_utc() + timedelta(minutes=15):
+            raise ValueError("The confirmation time cannot be in the future (at most 15 minutes from now).")
+        here = bringing_truck(order, stops, stop)
+        # A back-dated confirmation: this tractor already has later confirmed stops, so its trailer and the parking stay.
+        later = newer_confirmations(db, here, at, order["id"])
+        notes = [later_note(db, here, later)] if later else []
+        notes += unconfirmed_before(db, here, at, order["id"])
+        before = trailer_state(db)
         db.execute("UPDATE order_stops SET status='Done', done_at=?, driver_done_at=? WHERE id=?", (stamp(at), stamp(at), stop["id"]))
         stop.update(status="Done", done_at=stamp(at))
-        if seq == 1:
-            attach_trailer(db, order["truck_id"], order["trailer_id"], plates, stop["location_id"], stamp(at))
+        if seq == 1 and not later:
+            notes += attach_trailer(db, order["truck_id"], order["trailer_id"], plates, stop["location_id"], stamp(at), order["id"])
         relay = next((s for s in stops if s["seq"] == seq - 1 and s["kind"] == "Tractor change"), None)
+        picked = None
         if relay and relay["truck_id"] and not relay.get("picked_up_at"):
-            pick_up_trailer(db, order, stops, relay, max(parse_time(relay.get("pickup_at") or relay["done_at"]), parse_time(relay["done_at"])))
-        if stop["kind"] == "Trailer swap":
+            notes += pick_up_trailer(db, order, stops, relay, max(parse_time(relay.get("pickup_at") or relay["done_at"]), parse_time(relay["done_at"])))
+            picked = relay["id"]
+        if stop["kind"] == "Trailer swap" and not later:
             park_trailer(db, stop["drop_trailer_id"], stop["location_id"], stamp(at))
-            attach_trailer(db, segment_truck(order, stops, seq - 1), stop["pick_trailer_id"], plates, stop["location_id"], stamp(at))
-        if stop["kind"] == "Tractor change":
+            notes += attach_trailer(db, segment_truck(order, stops, seq - 1), stop["pick_trailer_id"], plates, stop["location_id"],
+                                    stamp(at), order["id"])
+        if stop["kind"] == "Tractor change" and not later:
             trailer_now = trailer_at(order, stops, seq)
             if stop["truck_id"] and (not stop.get("pickup_at") or parse_time(stop["pickup_at"]) <= at):
                 # Handed over on the spot: the next tractor has it now.
-                attach_trailer(db, stop["truck_id"], trailer_now, plates, stop["location_id"], stamp(at))
+                notes += attach_trailer(db, stop["truck_id"], trailer_now, plates, stop["location_id"], stamp(at), order["id"])
                 db.execute("UPDATE order_stops SET picked_up_at=? WHERE id=?", (stamp(at), stop["id"]))
             else:
                 # Nobody takes it yet: it waits, loaded, where it was left.
                 park_trailer(db, trailer_now, stop["location_id"], stamp(at))
                 db.execute("UPDATE trucks SET trailer_id=NULL, trailer='' WHERE trailer_id=?", (trailer_now,))
+        # What this confirmation changed on the tractors and trailers: its undo puts it back.
+        change = state_change(before, trailer_state(db))
+        if picked:
+            change["pickup"] = picked
+        db.execute("UPDATE order_stops SET undo_state=? WHERE id=?", (json.dumps(change), stop["id"]))
         message = f"{stop['kind']} in {place} confirmed."
+        moved = [note for note in notes if " now has no trailer." in note]
+        message = " ".join([message, *moved])
+        notes = [note for note in notes if note not in moved]
     else:
         later = [s for s in stops if s["seq"] > seq and s["status"] == "Done"]
         if stop["status"] != "Done" or later:
             raise ValueError("Only the last confirmed stop can be undone.")
-        db.execute("UPDATE order_stops SET status='Planned', done_at=NULL, driver_done_at=NULL WHERE id=?", (stop["id"],))
+        db.execute("UPDATE order_stops SET status='Planned', done_at=NULL, driver_done_at=NULL, undo_state=NULL WHERE id=?",
+                   (stop["id"],))
         undone_at = stop["done_at"]
         stop.update(status="Planned", done_at=None)
-        if stop["kind"] == "Trailer swap":
+        notes = []
+        saved = json.loads(stop.get("undo_state") or "null")
+        restore = saved if saved and (seq == 1 or saved.get("pickup")) else None
+        if restore:
+            # The loading (or the stop whose confirmation picked up the parked trailer): the trailers as before it.
+            restore_state(db, restore, plates)
+            if restore.get("pickup"):
+                db.execute("UPDATE order_stops SET picked_up_at=NULL WHERE id=?", (restore["pickup"],))
+        if stop["kind"] == "Trailer swap" and not restore:
             # Back to the situation before the swap: the picked trailer waits at the swap point.
             park_trailer(db, stop["pick_trailer_id"], stop["location_id"], undone_at)
             here = segment_truck(order, stops, seq - 1)
@@ -944,6 +1216,7 @@ def set_stop_status(db, data):
                            (here, stop["pick_trailer_id"]))
         if stop["kind"] == "Tractor change":
             db.execute("UPDATE order_stops SET picked_up_at=NULL WHERE id=?", (stop["id"],))
+        if stop["kind"] == "Tractor change" and not restore:
             # Back on the tractor that brought it; the next tractor gets back the trailer it left here then.
             if stop["truck_id"] and stop.get("picked_up_at"):
                 left = db.execute("SELECT id FROM trailers WHERE parked_location_id=? AND parked_at=? AND id!=?",
@@ -970,7 +1243,29 @@ def set_stop_status(db, data):
                           segments=stored_segments(ended, stops))
         if clash:
             warning = f"The confirmed delivery overlaps with {', '.join(clash)}. Check the next order."
+    warning = " ".join([*dict.fromkeys(notes), *([warning] if warning else [])])
     return {"status": status, "message": message, "warning": warning}
+
+
+def now_utc():
+    """Now (a function, so tests can set the clock)."""
+    return datetime.now(UTC)
+
+
+def unconfirmed_before(db, truck_id, at, order_id):
+    """Warnings: this tractor still has a trip in transit with a stop planned before `at` and not confirmed."""
+    notes = []
+    if not truck_id:
+        return notes
+    plate = None
+    for order, stops in truck_orders(db, truck_id, "status='In transit' AND id!=?", (order_id,)):
+        pending = next((s for s in stops if s["status"] != "Done"), None)
+        if pending and parse_time(pending["planned_at"]) < at and bringing_truck(order, stops, pending) == truck_id:
+            plate = plate or item(db, "trucks", truck_id)["plate"]
+            what = f"{pending['kind'].lower()} in {item(db, 'locations', pending['location_id'])['city']}"
+            notes.append(f"{plate} still has {order['number']} in transit: the {what} planned "
+                         f"{parse_time(pending['planned_at']).astimezone(ZONE):%d.%m %H:%M} is not confirmed.")
+    return notes
 
 
 def order_overlaps(db, order_id):
@@ -1051,6 +1346,10 @@ def retime_completed(db, order, stops, minutes, stretch):
         raise ValueError(f"{order['number']}: a confirmed time cannot be moved into the future.")
     for s in stops:
         s["planned_at"], s["planned_end_at"], s["done_at"] = at(s["planned_at"]), at(s["planned_end_at"]), at(s["done_at"])
+    # Its confirmed times: from the confirmed loading to the delivery.
+    refuse_moved_clashes(db, order, stops, parse_time(stops[0]["done_at"] or at(order["pickup_at"])),
+                         parse_time(at(order["delivered_at"]) or at(order["available_at"])))
+    for s in stops:
         db.execute("UPDATE order_stops SET planned_at=?, planned_end_at=?, done_at=? WHERE id=?",
                    (s["planned_at"], s["planned_end_at"], s["done_at"], s["id"]))
     first, last = stops[0], stops[-1]
@@ -1088,6 +1387,9 @@ def stretch_order(db, order, stops, minutes):
         if s["status"] != "Done":
             s["planned_at"], s["planned_end_at"] = at(s["planned_at"]), at(s["planned_end_at"])
             s["handling_hours"] = round((parse_time(s["planned_end_at"]) - parse_time(s["planned_at"])).total_seconds() / 3600, 2)
+    refuse_moved_clashes(db, order, stops, parse_time(stops[0]["planned_at"]), parse_time(stops[-1]["planned_end_at"]))
+    for s in stops:
+        if s["status"] != "Done":
             db.execute("UPDATE order_stops SET planned_at=?, planned_end_at=?, handling_hours=? WHERE id=?",
                        (s["planned_at"], s["planned_end_at"], s["handling_hours"], s["id"]))
     first, last = stops[0], stops[-1]
@@ -1107,9 +1409,11 @@ def stretch_order(db, order, stops, minutes):
             "warning": ("Now overlaps with " + ", ".join(clash) + ". Check the next order.") if clash else ""}
 
 
-def update_stop_eta(db, data):
+def update_stop_eta(db, data, refuse=True):
     """New planned arrival for a stop not yet confirmed (e.g. the driver calls with a new ETA).
-    Later unconfirmed stops move by the same amount, so their handling times stay the same."""
+    Later unconfirmed stops move by the same amount, so their handling times stay the same.
+    `refuse`: the office's change is refused when it makes an impossible clash; a delay the driver reports is a fact
+    (only the warning)."""
     order = item(db, "orders", data.get("order_id"))
     refuse_if_invoiced(db, order)
     if order["status"] in ("Cancelled", "Completed"):
@@ -1132,6 +1436,10 @@ def update_stop_eta(db, data):
         if s["seq"] >= seq and s["status"] != "Done":
             s["planned_at"] = stamp(parse_time(s["planned_at"]) + delta)
             s["planned_end_at"] = stamp(parse_time(s["planned_end_at"]) + delta)
+    if refuse:
+        refuse_moved_clashes(db, order, stops, parse_time(stops[0]["planned_at"]), parse_time(stops[-1]["planned_end_at"]))
+    for s in stops:
+        if s["seq"] >= seq and s["status"] != "Done":
             db.execute("UPDATE order_stops SET planned_at=?, planned_end_at=? WHERE id=?",
                        (s["planned_at"], s["planned_end_at"], s["id"]))
     first, last = stops[0], stops[-1]

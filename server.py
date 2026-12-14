@@ -41,7 +41,7 @@ from tariffs import basis_warning, delete_tariff, save_tariff
 import photos
 from nearby import log_contact, nearby_companies
 from nextloads import next_loads
-from orders import cancel_order, repeat_pickup, assign_tractor, park_after_stop, relay_picked_up, set_card_order, edit_order_data, build_plan, carry_clock, create_order, set_stop_status, update_stop_eta, uses_rules, move_order, order_overlaps
+from orders import cancel_order, repeat_pickup, assign_tractor, park_after_stop, relay_picked_up, set_card_order, edit_order_data, build_plan, carry_clock, create_order, set_stop_status, update_stop_eta, uses_rules, move_order, order_overlaps, overlap_map
 from planner import UTC, ZONE, parse_time, stamp
 from storage import TursoReplica, backup_to, connect, rows
 from upcoming import weekly_availability
@@ -299,6 +299,8 @@ class Handler(BaseHTTPRequestHandler):
             state["load_requests"] = load_requests(db)
             state["stop_photos"] = photos.photo_list(db)
             state["card_order"] = [dict(row) for row in db.execute("SELECT * FROM card_order")]
+            # Daily planning ⚠: the other orders each order overlaps (same tractor, driver or trailer at the same time).
+            state["overlaps"] = overlap_map(db)
         folder = getattr(self.server,"backup_folder",None)
         newest = autobackup.latest(folder) if folder else None
         state["auto_backup"] = {"enabled": bool(folder), "latest": stamp(datetime.fromtimestamp(newest.stat().st_mtime,UTC)) if newest else None,
@@ -725,7 +727,10 @@ class Handler(BaseHTTPRequestHandler):
             path = urlsplit(self.path).path
             with connect(self.server.database, fresh=True) as db:
                 if path in {"/api/drivers","/api/trucks","/api/trailers","/api/locations"}:
-                    result = {"id":save_master(db,path.rsplit("/",1)[1],data)}
+                    notes = []
+                    result = {"id":save_master(db,path.rsplit("/",1)[1],data,notes)}
+                    if notes:  # a trailer parked or taken off by hand, a new driver's overlaps
+                        result["warning"] = " ".join(notes)
                 elif path == "/api/archive":
                     result = archive_master(db,data.get("kind"),data)
                 elif path == "/api/restore":
