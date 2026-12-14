@@ -588,6 +588,12 @@ def initialize(target):
         for column, kind in (("workshop", "TEXT NOT NULL DEFAULT '[]'"), ("workshop_total", "REAL NOT NULL DEFAULT 0")):
             if column not in settlement_columns:
                 db.execute(f"ALTER TABLE pay_settlements ADD COLUMN {column} {kind}")
+        # A driver's month is Closed once (two closes at the same time would pay it twice). Old data with a duplicate
+        # keeps working without the index (the office cancels one of them in Driver pay; the index comes next start).
+        if not db.execute("SELECT 1 FROM pay_settlements WHERE status='Closed' GROUP BY driver_id, month "
+                          "HAVING COUNT(*)>1 LIMIT 1").fetchone():
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS pay_settlements_closed ON pay_settlements(driver_id, month) "
+                       "WHERE status='Closed'")
         order_columns = {row["name"].lower() for row in db.execute("PRAGMA table_info(orders)")}
         for column, kind in (("bill_weight_kg", "REAL"), ("bill_km", "REAL"), ("bill_material", "TEXT"),
                              ("bill_rate", "REAL"), ("bill_amount", "REAL"), ("invoice_id", "INTEGER REFERENCES invoices(id)"),

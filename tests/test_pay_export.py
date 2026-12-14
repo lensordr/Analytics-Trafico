@@ -91,5 +91,34 @@ class PayExportTests(unittest.TestCase):
             self.assertEqual(line[head.index("Peso kg")], 25340)
             self.assertEqual(line[head.index("Importe viaje")], 506.8)  # 25.34 t × 20 €/t
 
+    def test_closed_month_excel_keeps_the_weight(self):
+        with connect(self.database) as db:
+            order = self.trip(db, rate_basis="loading_t", rate=20)
+            db.execute("UPDATE orders SET bill_weight_kg=25340 WHERE id=?", (order,))
+            pay.close_month(db, {"month": "2030-01", "driver_id": self.driver})
+            closed = pay.month_state(db, {"month": "2030-01"})["settlements"][0]["lines"][0]
+            self.assertEqual((closed["weight_kg"], closed["basis"], closed["estimated"], closed["from_tariff"]),
+                             (25340, "loading_t", False, False))
+            rows = list(xlsx.read_workbook(pay.export_xlsx(db, {"month": "2030-01", "carrier": "Firma Uno SL"})[1]).values())[0]
+            head = next(row for row in rows if "Peso kg" in row)
+            line = next(row for row in rows if "AUTO-001" in row)
+            self.assertEqual(line[head.index("Peso kg")], 25340)
+
+    def test_fixed_monthly_amount_only_in_a_month_where_a_trip_starts(self):
+        with connect(self.database) as db:
+            app.create_order(db, {
+                "truck_id": self.truck, "driver_id": self.driver, "trailer": "TR-001", "loading_id": self.a,
+                "unloading_id": self.client, "pickup_at": "2030-01-31T12:00", "route_mode": "manual", "timing": "manual",
+                "distance_km": 60, "driving_hours": 1, "loading_hours": 1, "unloading_hours": 1, "clock": {},
+                "clock_confirmed": False, "unloading_arrive_at": "2030-02-01T12:00", "client_id": self.client,
+                "rate_basis": "trip", "rate": 2000})
+            january, _ = self.lines(db)
+            self.assertEqual((january["fixed_applied"], january["pay"]), (1000, round(january["counted"] * 0.92 - 1000, 2)))
+            pay.close_month(db, {"month": "2030-01", "driver_id": self.driver})
+            february = next(g for g in pay.month_state(db, {"month": "2030-02"})["drivers"] if g["driver_id"] == self.driver)
+            self.assertGreater(february["counted"], 0)  # the rest of the trip, run over from January
+            self.assertEqual((february["fixed_applied"], february["pay"]), (0, round(february["counted"] * 0.92, 2)))
+            self.assertEqual(round(january["counted"] + february["counted"], 2), 2000)
+
 if __name__ == "__main__":
     unittest.main()

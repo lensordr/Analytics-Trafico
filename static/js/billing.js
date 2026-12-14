@@ -213,7 +213,7 @@ function openCarrierInvoice(){const own=billingData.issuers.find(i=>i.own)||bill
   <p class="subtitle">Gastos we charge an autónomo: taller, multas, AdBlue, peajes… The autónomo's name, NIF and address come from Drivers & carriers › Carriers. Driver pay does not change: do not put here what Driver pay already takes off (workshop jobs charged there).</p>
   <datalist id="man-trucks">${state.trucks.filter(t=>!t.archived_at).map(t=>`<option value="${esc(t.plate.replace(/\s*\(.*?\)/g,''))}">`).join('')}</datalist><datalist id="car-concepts">${CAR_CONCEPTS.map(c=>`<option value="${esc(c)}">`).join('')}</datalist>
   <div class="form-grid"><div class="field span-2"><label for="car-carrier">Autónomo · who pays</label><select id="car-carrier" name="carrier_id" required><option value="">Choose…</option>${carriers.map(c=>`<option value="${c.id}">${esc(c.name)}${c.legal_name&&c.legal_name!==c.name?' · '+esc(c.legal_name):''}${c.kind?' · '+esc(c.kind):''}${c.nif?'':' · ⚠ no NIF'}</option>`).join('')}</select></div>
-  <div class="field"><label for="car-issuer">Issued by</label><select id="car-issuer" name="issuer_id">${billingData.issuers.map(i=>`<option value="${i.id}" ${i.id===own.id?'selected':''}>${esc(i.name||i.carrier)} · series ${esc(i.series)}</option>`).join('')}</select></div>
+  <div class="field"><label>Issued by</label><p><strong>${esc(own.name||own.carrier)}</strong> · series ${esc(own.series)}</p></div>
   <div class="field"><label for="car-date">Invoice date</label><input id="car-date" name="issue_date" type="date" required value="${today}"></div>
   <div class="field span-2" id="car-iban-box">${manAccounts(own)}</div>
   <div class="field"><label for="car-due">Payment date (optional)</label><input id="car-due" name="due_date" type="date"></div>
@@ -237,7 +237,7 @@ document.addEventListener('input',event=>{if(event.target.closest?.('#carrier-in
 document.addEventListener('change',event=>{const input=event.target,form=input.closest?.('#carrier-invoice-form');if(!form)return;
   if(input.name==='issuer_id'){const issuer=billingData.issuers.find(i=>i.id===Number(input.value));$('#car-iban-box').innerHTML=manAccounts(issuer);}
   carTotals();});
-async function saveCarrierInvoice(form){const data=formObject(form);data.issuer_id=Number(data.issuer_id);data.carrier_id=Number(data.carrier_id)||null;
+async function saveCarrierInvoice(form){const data=formObject(form);delete data.issuer_id;data.carrier_id=Number(data.carrier_id)||null;
   data.lines=[...form.querySelectorAll('[data-cline]')].map(row=>{const line={};for(const input of row.querySelectorAll('[data-c]'))line[input.dataset.c]=input.value;return line;});
   if(!data.carrier_id)throw new Error('Choose the autónomo.');
   const result=await api('/api/invoice-carrier',data);$('#modal').close();billingTab='done';await loadBilling();toast(result.message);window.open('/api/invoice.pdf?id='+result.id,'_blank','noopener');}

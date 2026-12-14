@@ -194,3 +194,14 @@ Kept by the manager. Newest first. Each entry: date · team(s) · task · result
 ## 2026-12-11 · Autónomo Excel shows the weight (committed and pushed, user OK)
 - pay.export_xlsx: new column "Peso kg" after Km = the trip's billing weight (orders.bill_weight_kg), the one typed in Billing › Pending or in Driver pay; the amount already used it. Empty when no weight. Closed months show the weight saved with the record.
 - Test test_excel_shows_the_weight_typed_in_the_app; 114 tests OK. Checked on a live copy: every firm's export has the column (e.g. Cozba WT-17134 25 260 kg).
+
+## 2026-12-14 · Full audit + live fix 1812MKN
+- 5 team audits (planificare, facturare, date-baza, tarife, auditor-date), read-only. Plan in .claude/plan-audit-2026-12-14.md with the user's decisions (shuttles = warning only; invoice numbering stays: cancelled number is reused; November backlog and In-transit trips untouched; duplicates/LUSAX left as is).
+- Live data fix with user's facts: truck 1812MKN current trailer = R9025BDR (unparked; it leaves from MalcomTrans Base for 16283), E0309F parked at MalcomTrans (Base) from 14 Dec 12:00 (hour assumed). Backup of the replica taken before.
+
+## 2026-12-14 · Phase 1 money fixes (committed and pushed, user OK)
+- facturare team: OC with several routes priced from the route that carries the price, Billing edits saved there; Pay counts one OC amount split over its routes by km; closed pay month locks the trip's money (orders.refuse_if_pay_closed); closed-month lines keep weight; autónomo local fixed amount only in a month where a trip starts; "sin penalización"/word without number = 0 (office types the count); invoice links only trips without an invoice (_link_orders); unique Closed pay per driver+month (index only if no duplicates); gastos invoices always issued by MalcomTrans.
+- Manager reverted the team's "order total wins over the rate" (line_amount): Witruck orders carry both, the weight typed in Billing must keep moving the amount. Test replaced.
+- tarife team: tariffs.matching_tariff (exact stops first, several bases → none, by pickup day), used by edit_order_data and Pay's fallback (order's own tariff_id first); basis warning on save; order form keeps an inactive tariff on edit; client requests auto-apply only one clear tariff.
+- Live-copy impact (open Pay, no month closed yet): Nov −14.2k €, Dec −12.2k € — multi-route OCs were paid per route (e.g. OC 15865 WT-17268+WT-17269 counted 2115.60 + 2064 for one 2115.60 invoice). Fixed amount: Medan Dec 0, Stanisław Dec 0 (only spill-over lines).
+- 125 tests OK; Billing/Pay/autónomo form checked in the browser on a live copy.

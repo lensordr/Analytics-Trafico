@@ -19,6 +19,10 @@ function requestDayLabel(r){return new Date(r.load_date+'T12:00:00').toLocaleDat
 // "24 t", "26,5t", "24000 kg" → kg for the order form; anything else stays in the notes.
 function requestKg(weight){const m=String(weight||'').replace(',','.').match(/^\s*(\d+(?:\.\d+)?)\s*(t|tn|ton|tons|toneladas|kg)?\s*$/i);if(!m)return null;const v=Number(m[1]),unit=(m[2]||'t').toLowerCase();const kg=unit==='kg'?v:v*1000;return kg>=1000&&kg<=60000?kg:null;}
 function requestPickup(r){const time=/^\d{1,2}[:.]\d{2}/.test(r.load_time)?r.load_time.slice(0,5).replace('.',':').padStart(5,'0'):'08:00';return `${r.load_date}T${time}`;}
+// The tariff put on an order made from the request: never one with stops between (the order has none yet), and only
+// when exactly one active tariff of the client fits the route; else the office chooses the price.
+function requestAutoTariff(r){const all=state.tariffs||[],plain=t=>t&&!tariffVia(t).length,own=r.tariff_id&&all.find(t=>t.id===r.tariff_id);if(own)return plain(own)?own:null;
+  const fit=r.from_id&&r.to_id?all.filter(t=>t.active&&t.client_id===r.client_id&&t.from_id===r.from_id&&t.to_id===r.to_id):[];return fit.length===1&&plain(fit[0])?fit[0]:null;}
 function requestTariff(r){const all=state.tariffs||[];return (r.tariff_id&&all.find(t=>t.id===r.tariff_id))||(r.from_id&&r.to_id&&all.find(t=>t.active&&t.client_id===r.client_id&&t.from_id===r.from_id&&t.to_id===r.to_id))||null;}
 function requestTractors(r){const from=getLocation(r.from_id);if(!from||from.lat==null)return '';const list=suggestTractors(from.id,dispatchInputInstant(requestPickup(r)),0);if(!list||!list.length)return '';
   return `<div class="req-suggest"><span>Closest tractors</span>${list.slice(0,3).map(s=>`<div class="${s.late?'late':''}"><strong>${esc(s.t.plate)}</strong> ${esc(s.driver?.name||'')} · ≈ ${km(Math.round(s.km))} empty from ${esc(s.from.city)} · ${s.late?'⚠ arrives '+formatDate(dispatchStamp(s.arrive)):'✓ in time'}</div>`).join('')}</div>`;}
@@ -52,13 +56,14 @@ function requestsView(){const all=loadRequests(),counts={New:0,Planned:0,Rejecte
   const tabs=['New','Planned','Rejected','All'].map(f=>`<button class="${requestFilter===f?'selected':''}" data-action="req-filter" data-id="${f}">${f}${f==='All'?'':` · ${counts[f]||0}`}</button>`).join('');
   return `<section class="panel"><div class="panel-head"><div><h2>📨 Client requests</h2><p>Sent by clients from their own link. They see only their routes, never prices. Make a link from the client's card under Saved locations.</p></div><div class="view-toggle">${tabs}</div></div>
   <div class="req-list">${shown.map(requestCard).join('')||`<div class="empty"><div class="empty-symbol">📨</div><h3>No ${requestFilter==='All'?'':requestFilter.toLowerCase()+' '}requests</h3><p>Send a client their link: Saved locations → the client → 🔗 Client link.</p></div>`}</div></section>`;}
-function openRequestOrder(id){const r=loadRequests().find(x=>x.id===Number(id));if(!r)return;const kg=requestKg(r.weight),tariff=requestTariff(r);
+function openRequestOrder(id){const r=loadRequests().find(x=>x.id===Number(id));if(!r)return;const kg=requestKg(r.weight),tariff=requestAutoTariff(r);
   const notes=[r.reference&&`Client ref: ${r.reference}`,r.material&&`Material: ${r.material}`,!kg&&r.weight&&`Weight: ${r.weight}`,r.unload_by&&`Unload by ${r.unload_by}`,!r.from_id&&`Loading (to add): ${r.from_text}`,!r.to_id&&`Unloading (to add): ${r.to_text}`,r.contact&&`Contact: ${r.contact}`,r.notes].filter(Boolean).join('\n');
   openOrder({loading_id:r.from_id||'',unloading_id:r.to_id||'',pickup_at:requestPickup(r),client_id:r.client_id,loading_weight_kg:kg||undefined,notes});
   const form=$('#order-form');if(!form)return;form.insertAdjacentHTML('afterbegin',`<input type="hidden" name="request_id" value="${r.id}">`);
   if(tariff&&typeof applyTariff==='function')applyTariff(form,tariff);
   for(const name of ['loading_id','unloading_id'])form.elements[name]?.dispatchEvent(new Event('change',{bubbles:true}));
-  if(tariff&&typeof applyTariff==='function')applyTariff(form,tariff);
+  // Again after the route events, only if the order still has this same tariff (never one chosen in between).
+  if(tariff&&typeof applyTariff==='function'&&form.elements.tariff_id?.value===String(tariff.id))applyTariff(form,tariff);
   toast(`From ${getLocation(r.client_id)?.company||'the client'}'s request: choose the tractor (✨ Suggest the closest tractor) and save.`);}
 async function openClientLink(clientId,renew=false){const client=getLocation(clientId);const result=await api('/api/client-link',{client_id:Number(clientId),renew});await refresh();
   const url=result.url||`${location.origin}/c/${result.token}`;

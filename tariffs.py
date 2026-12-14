@@ -60,6 +60,19 @@ def save_tariff(db, data):
                       tuple(values.values())).lastrowid
 
 
+def basis_warning(db, tariff_id):
+    """A warning (not a refusal) when the client has another active tariff of this route with another basis:
+    orders then get no tariff price automatically and the office chooses."""
+    tariff = item(db, "tariffs", tariff_id)
+    if not tariff["active"]:
+        return ""
+    other = db.execute("SELECT basis FROM tariffs WHERE client_id=? AND from_id=? AND to_id=? AND via=? AND active=1 "
+                       "AND basis!=? AND id!=? LIMIT 1", (tariff["client_id"], tariff["from_id"], tariff["to_id"],
+                                                         tariff["via"], tariff["basis"], tariff["id"])).fetchone()
+    return ("This route now has active tariffs with different price bases: new orders get no price automatically, "
+            "choose it on the order." if other else "")
+
+
 VIA_KINDS = ("Loading", "Unloading")
 MAX_VIA = 8
 
@@ -100,6 +113,23 @@ def route_matches(tariff, stops):
         return False
     via = via_of(tariff)
     return not via or via == [(stop["kind"], stop["location"]["id"]) for stop in stops[1:-1] if stop["kind"] in VIA_KINDS]
+
+
+def matching_tariff(db, client_id, stops, day=None):
+    """The client's active tariff for this route, or None when the choice is not clear.
+    A tariff whose stops equal the order's exactly wins over a plain from → to one; when the best ones have more
+    than one basis (e.g. per trip and per tonne) none is chosen (the office picks). `day`: only tariffs priced by then."""
+    if not client_id or not stops:
+        return None
+    middle = [(stop["kind"], stop["location"]["id"]) for stop in stops[1:-1] if stop["kind"] in VIA_KINDS]
+    found = [t for t in db.execute(
+        "SELECT * FROM tariffs WHERE client_id=? AND from_id=? AND to_id=? AND active=1"
+        + (" AND price_date<=?" if day else "") + " ORDER BY price_date DESC, id DESC",
+        (int(client_id), stops[0]["location"]["id"], stops[-1]["location"]["id"], *((day,) if day else ())))
+        if route_matches(t, stops)]
+    exact = [t for t in found if via_of(t) == middle]
+    best = exact or [t for t in found if not via_of(t)]
+    return best[0] if best and len({t["basis"] for t in best}) == 1 else None
 
 
 def delete_tariff(db, data):

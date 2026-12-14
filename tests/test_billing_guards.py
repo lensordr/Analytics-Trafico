@@ -231,5 +231,131 @@ class BillingGuardTests(unittest.TestCase):
                 billing.move_client(db, {"order_ids": [order], "client_id": self.a})
             self.assertEqual(self.line(db, order)["client_id"], other)
 
+    def test_oc_price_on_the_delivering_route_is_billed_once_and_paid_once(self):
+        import pay
+        with connect(self.database) as db:
+            other = app.save_master(db, "drivers", {"name": "Second Driver", "carrier": "Test Carrier"})
+            app.save_master(db, "trailers", {"plate": "TR-002"})
+            truck2 = app.save_master(db, "trucks", {"plate": "TEST-002", "trailer": "TR-002", "driver_id": other,
+                                                    "operation": "International", "location_id": self.a,
+                                                    "available_from": "2030-01-07T08:00"})
+            # Witruck: route A (loading → parked) without a price, route B (→ delivery) with the client's price.
+            first = self.order(db, "07", rate_basis="", rate=None, client_id=None, distance_km=100)
+            second = self.order(db, "08", truck_id=truck2, driver_id=other, trailer="TR-002", distance_km=300)
+            db.execute("UPDATE orders SET load_order='777' WHERE id IN (?,?)", (first, second))
+            line = next(l for l in billing._lines(db, "o.id IN (?,?)", (first, second)))
+            self.assertEqual((line["number"], line["basis"], line["rate"], line["amount"], line["client_id"], line["missing"]),
+                             ("OC 777", "trip", 900, 900, self.a, []))
+            self.assertEqual((line["order_id"], line["price_order_id"]), (first, second))
+            # Billing saves the money of the merged line on the priced route; the texts stay on the route sent.
+            saved = billing.save_line(db, {"order_id": first, "rate": 950, "edits": {"to": "Final (Paris)"}})["line"]
+            self.assertEqual((saved["amount"], saved["edits"]), (950, {"to": "Final (Paris)"}))
+            rows = {r["id"]: r for r in db.execute("SELECT id, bill_rate, bill_edits FROM orders")}
+            self.assertEqual((rows[first]["bill_rate"], rows[second]["bill_rate"]), (None, 950))
+            self.assertIn("Final", rows[first]["bill_edits"])
+            # Driver pay: one amount for the OC, shared over its routes by km (100 + 300), not 950 to each driver.
+            groups = {g["driver_id"]: g for g in pay.month_state(db, {"month": "2030-01"})["drivers"]}
+            paid = {d: [l["amount"] for l in g["lines"]] for d, g in groups.items()}
+            self.assertEqual(paid, {self.driver: [237.5], other: [712.5]})
+            made = billing.create_invoice(db, {"order_ids": [first, second], "iva_pct": 0})
+            self.assertEqual(db.execute("SELECT base FROM invoices WHERE id=?", (made["id"],)).fetchone()[0], 950)
+
+    def test_weight_typed_in_billing_moves_the_amount_even_with_an_order_total(self):
+        # Witruck orders carry a total and a rate: the rate on the typed weight wins, the total only without a rate.
+        line = {"amount_manual": None, "rate": 86, "basis": "loading_t", "weight_kg": 24901, "price_eur": 2141.4}
+        self.assertEqual(billing.line_amount(line), 2141.49)
+        self.assertEqual(billing.line_amount({**line, "amount_manual": 2000}), 2000)
+        self.assertEqual(billing.line_amount({**line, "rate": None}), 2141.4)
+        self.assertEqual(billing.line_amount({**line, "basis": "hour"}), 2141.4)
+
+    def test_closed_pay_month_locks_the_money_of_its_trips(self):
+        import pay
+        with connect(self.database) as db:
+            invoiced = self.order(db, "07")
+            transit = self.order(db, "08", done=1)
+            made = billing.create_invoice(db, {"order_ids": [invoiced], "iva_pct": 0})
+            pay.close_month(db, {"month": "2030-01", "driver_id": self.driver})
+            number = app.item(db, "orders", invoiced)["number"]
+            closed = f"{number} is in the closed pay of Test Driver for 2030-01: cancel that pay close first"
+            with self.assertRaisesRegex(ValueError, closed):
+                billing.cancel_invoice(db, {"id": made["id"]})
+            with self.assertRaisesRegex(ValueError, "closed pay of Test Driver"):
+                app.edit_order_data(db, {"id": transit, "client_id": self.a, "rate_basis": "trip", "rate": 100})
+            app.set_stop_status(db, {"order_id": transit, "seq": 2, "done_at": "2030-01-08T15:00"})  # confirming: allowed
+            with self.assertRaisesRegex(ValueError, "closed pay of Test Driver"):
+                billing.save_line(db, {"order_id": transit, "weight_kg": 24000})
+            planned = self.order(db, "10", done=0)
+            db.execute("INSERT INTO pay_allocations (order_id, first_seq, month, pct, settlement_id) "
+                       "SELECT ?, 1, '2030-01', 100, id FROM pay_settlements", (planned,))
+            with self.assertRaisesRegex(ValueError, "closed pay of Test Driver"):
+                app.create_order(db, {"id": planned, "truck_id": self.truck, "driver_id": self.driver})
+            settlement = db.execute("SELECT id FROM pay_settlements").fetchone()[0]
+            pay.cancel_settlement(db, {"id": settlement})
+            self.assertEqual(billing.save_line(db, {"order_id": transit, "weight_kg": 24000})["line"]["weight_kg"], 24000)
+            billing.cancel_invoice(db, {"id": made["id"]})
+
+    def test_penalty_word_without_a_number_waits_for_the_count(self):
+        count = billing.penalty_count
+        self.assertEqual([count("4 penalizaciones"), count("2 x penalización"), count("Esperó · 3 penalizaciones · 1 penalización")],
+                         [4, 2, 4])
+        self.assertEqual([count("sin penalización"), count("Sin penalizaciones"), count("no penalización"),
+                          count("penalización?"), count("sin 2 penalizaciones"), count("")], [0, 0, 0, 0, 0, 0])
+        with connect(self.database) as db:
+            billing.set_client_billing(db, {"client_id": self.a, "penalty_eur": "100"})
+            word = self.order(db, "07", notes="Hubo penalización, preguntar")
+            self.order(db, "08", notes="Sin penalización")
+            group = billing.penalty_groups(db)[0]
+            self.assertEqual([(l["order_id"], l["count"]) for l in group["lines"]], [(word, 0)])  # listed, count 0
+            with self.assertRaisesRegex(ValueError, "Type the number"):
+                billing.create_penalty_invoice(db, {"client_id": self.a, "order_ids": [word], "vat_type": "es21"})
+            billing.save_penalties(db, {"order_id": word, "count": "3"})
+            made = billing.create_penalty_invoice(db, {"client_id": self.a, "order_ids": [word], "vat_type": "es21"})
+            self.assertEqual(db.execute("SELECT base FROM invoices WHERE id=?", (made["id"],)).fetchone()[0], 300)
+
+    def test_a_trip_is_never_linked_to_two_invoices_and_a_month_closes_once(self):
+        import sqlite3
+        with connect(self.database) as db:
+            order = self.order(db)
+            billing.create_invoice(db, {"order_ids": [order]})
+            with self.assertRaisesRegex(ValueError, "already on an invoice"):
+                billing._link_orders(db, "invoice_id", 999, [order])
+            # Another request invoiced the trip between the checks and the link: the second invoice is refused.
+            other = self.order(db, "09")
+            real_issue = billing._issue
+
+            def racing(db_, *args, **kwargs):
+                result = real_issue(db_, *args, **kwargs)
+                db_.execute("UPDATE orders SET invoice_id=? WHERE id=?", (result[0], other))
+                return result
+            with patch.object(billing, "_issue", racing), self.assertRaisesRegex(ValueError, "already on an invoice"):
+                billing.create_invoice(db, {"order_ids": [other]})
+            insert = ("INSERT INTO pay_settlements (driver_id, month, pay_type, pct, monthly_fixed, counted, deducted, pay, "
+                      "lines, status, closed_at) VALUES (?, '2030-01', 'employee', 16, 0, 0, 0, 0, '[]', ?, 'x')")
+            db.execute(insert, (self.driver, "Cancelled"))
+            db.execute(insert, (self.driver, "Closed"))
+            db.execute(insert, (self.driver, "Cancelled"))
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute(insert, (self.driver, "Closed"))
+            # Old data with a duplicate close: the start-up does not fail (the index waits).
+            db.execute("DROP INDEX pay_settlements_closed")
+            db.execute(insert, (self.driver, "Closed"))
+        initialize(self.database)
+        with connect(self.database) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='pay_settlements_closed'").fetchone())
+
+    def test_autonomo_gastos_invoice_is_always_issued_by_malcomtrans(self):
+        with connect(self.database) as db:
+            db.execute("INSERT INTO carriers (name, kind, legal_name, nif, address, city) "
+                       "VALUES ('Auto Test', 'Autónomo', 'Juan Test', 'X1234567L', 'Calle 3', 'Manresa')")
+            carrier = db.execute("SELECT id FROM carriers WHERE name='Auto Test'").fetchone()[0]
+            other = billing.save_issuer(db, {"carrier": "Auto Test", "name": "Juan Test", "nif": "X1234567L",
+                                             "series": "AT", "address": "Calle 3", "city": "Manresa"})["id"]
+            own = next(i for i in billing.issuers(db) if i["own"])["id"]
+            data = {"carrier_id": carrier, "vat_type": "es21", "lines": [{"day": "2030-01-10", "concept": "Taller", "rate": "100"}]}
+            with self.assertRaisesRegex(ValueError, "always issued by MalcomTrans"):
+                billing.create_carrier_invoice(db, {**data, "issuer_id": other})
+            made = billing.create_carrier_invoice(db, data)
+            self.assertEqual(db.execute("SELECT issuer_id FROM invoices WHERE id=?", (made["id"],)).fetchone()[0], own)
+
 if __name__ == "__main__":
     unittest.main()

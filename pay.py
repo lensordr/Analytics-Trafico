@@ -22,7 +22,7 @@ import xlsx
 from common import item, text
 from orders import tractor_segments
 from planner import UTC, ZONE, number, parse_time, stamp
-from tariffs import MIN_BILLED_KG
+from tariffs import MIN_BILLED_KG, matching_tariff
 
 PAY_TYPES = {"employee": ("Company driver", 16.0, 0.0), "autonomo_int": ("Autónomo internacional", 16.0, 0.0),
              "autonomo_local": ("Autónomo local", 8.0, 1000.0)}
@@ -82,34 +82,60 @@ def pay_amount(kind, pct, fixed, counted):
 
 def _parts(db, month_end):
     """Every tractor part of a trip that started before `month_end`: its driver, times, km and share of the amount."""
-    lines = {line["order_id"]: line for line in billing._lines(db, "o.status!='Cancelled'", merge=False)}
+    raw = billing._lines(db, "o.status!='Cancelled'", merge=False)
+    lines = {line["order_id"]: line for line in raw}
     stops = {}
     for row in db.execute("SELECT * FROM order_stops ORDER BY order_id, seq"):
         stops.setdefault(row["order_id"], []).append({key.lower(): row[key] for key in row.keys()})
     orders = {row["id"]: {key.lower(): row[key] for key in row.keys()} for row in db.execute(
-        "SELECT id, number, load_order, truck_id, driver_id, pickup_at, available_at, delivered_at, status FROM orders "
+        "SELECT id, number, load_order, truck_id, driver_id, pickup_at, available_at, delivered_at, status, tariff_id FROM orders "
         "WHERE status!='Cancelled'")}
-    # The route prices in Tariffs, for trips whose order has no price at all: the newest active one per route.
-    tariffs = {}
-    for row in db.execute("SELECT client_id, from_id, to_id, basis, rate FROM tariffs WHERE active=1 AND rate>0 "
-                          "ORDER BY price_date, id"):
-        tariffs[(row["client_id"], row["from_id"], row["to_id"])] = (row["basis"], row["rate"])
+    # An OC with several routes is one price (on the route that carries it): shared over its routes by their km.
+    merged = billing._merge_load_orders(db, [dict(line, oc=billing.load_order_of(orders[line["order_id"]]))
+                                             for line in raw if line["order_id"] in orders])
+    oc_line = {order_id: m for m in merged if len(m["order_ids"]) > 1 for order_id in m["order_ids"]}
+    order_km = {}
+    for order_id, order in orders.items():
+        rows = stops.get(order_id, [])
+        order_km[order_id] = sum(sum(s["leg_km"] or 0 for s in rows if first < s["seq"] <= last)
+                                 for *_, first, last in tractor_segments(order, rows))
+    # The route price in Tariffs, for trips whose order has no price at all: the order's own tariff (as it is, even
+    # inactive now), else the client's active tariff of this route priced by the pickup day (same choice as orders).
+    def route_tariff(order, line, rows):
+        if order["tariff_id"]:
+            tariff = db.execute("SELECT * FROM tariffs WHERE id=?", (order["tariff_id"],)).fetchone()
+        else:
+            route = ([{"kind": s["kind"], "location": {"id": s["location_id"]}} for s in rows]
+                     if order["id"] not in oc_line and rows else
+                     [{"kind": "Loading", "location": {"id": line["loading_id"]}},
+                      {"kind": "Unloading", "location": {"id": line["unloading_id"]}}])
+            day = parse_time(order["pickup_at"]).astimezone(ZONE).date().isoformat()
+            tariff = matching_tariff(db, line["client_id"], route, day)
+        return (tariff["basis"], tariff["rate"]) if tariff and (tariff["rate"] or 0) > 0 else None
     result = []
     for order_id, order in orders.items():
         if parse_time(order["pickup_at"]) >= month_end:
             continue
         line, rows = lines.get(order_id), stops.get(order_id, [])
+        oc_share = 1.0
+        if order_id in oc_line:
+            m = oc_line[order_id]
+            oc_km = sum(order_km.get(i, 0) for i in m["order_ids"])
+            oc_share = order_km[order_id] / oc_km if oc_km else 1 / len(m["order_ids"])
+            # The OC's price, weight and client on this route (its own places and km stay).
+            line = {**line, **{k: m[k] for k in ("amount", "basis", "rate", "price_eur", "amount_manual", "weight_kg",
+                                                  "client_id", "loading_id", "unloading_id", "invoice_id")}}
         parts = tractor_segments(order, rows)
         kms = [sum(s["leg_km"] or 0 for s in rows if first < s["seq"] <= last) for *_, first, last in parts]
         total_km = sum(kms)
         for (truck_id, driver_id, start, end, first, last), km in zip(parts, kms):
             if not driver_id or start >= month_end:
                 continue
-            share = km / total_km if len(parts) > 1 and total_km else 1 / len(parts)
+            share = (km / total_km if len(parts) > 1 and total_km else 1 / len(parts)) * oc_share
             amount = line["amount"] * share if line and line["amount"] is not None else None
             basis, rate, from_tariff = (line["basis"], line["rate"], False) if line else ("", None, False)
             if amount is None and line and not rate and not line["price_eur"] and not line["amount_manual"]:
-                route = tariffs.get((line["client_id"], line["loading_id"], line["unloading_id"]))
+                route = route_tariff(order, line, rows)
                 if route and route[0] in ("trip", "loading_t", "unloading_t"):
                     basis, rate, from_tariff = route[0], route[1], True
                     if basis == "trip":
@@ -144,7 +170,7 @@ def month_state(db, data):
     plates = {row["id"]: row["plate"] for row in db.execute("SELECT id, plate FROM trucks")}
     closed_for = {row["driver_id"] for row in db.execute(
         "SELECT driver_id FROM pay_settlements WHERE month=? AND status='Closed'", (month,))}
-    drivers = {}
+    drivers, starts_here = {}, set()
     for part in _parts(db, month_end):
         rows = allocations.get((part["order_id"], part["first"]), [])
         paid = sum(r["pct"] for r in rows if r["settlement_id"] and r["closed_month"])
@@ -168,6 +194,8 @@ def month_state(db, data):
                                                        "carrier": firms.get(part["driver_id"], ""),
                                                        **all_profiles.get(part["driver_id"], {}), "lines": []})
         group["lines"].append(line)
+        if pct > 0 and part["start"] >= month_start:
+            starts_here.add(part["driver_id"])
     # Workshop jobs charged to the driver in this month (a driver with only workshop jobs gets a card too).
     for driver_id, jobs in workshop.pay_jobs(db, month).items():
         if driver_id in closed_for:
@@ -183,8 +211,11 @@ def month_state(db, data):
         group["counted"] = round(sum(l["counted"] or 0 for l in group["lines"]), 2)
         group["missing"] = [l["number"] for l in group["lines"] if l["amount"] is None and l["pct"] > 0]
         group["estimated"] = [l["number"] for l in group["lines"] if l["estimated"] and l["pct"] > 0]
+        # The fixed monthly amount only in a month where one of the driver's trips starts (a trip that only runs on
+        # from last month does not take it a second time).
+        group["fixed_applied"] = group["monthly_fixed"] if group["driver_id"] in starts_here else 0.0
         # Only workshop jobs, no trip: nothing else is counted or deducted (no monthly fixed amount).
-        group["pay"], group["deducted"] = (pay_amount(group["pay_type"], group["pct"], group["monthly_fixed"], group["counted"])
+        group["pay"], group["deducted"] = (pay_amount(group["pay_type"], group["pct"], group["fixed_applied"], group["counted"])
                                           if group["lines"] else (0.0, 0.0))
         group["pay"] = round(group["pay"] - group["workshop_total"], 2)
     settlements = [dict(row) for row in db.execute(
@@ -239,15 +270,21 @@ def close_month(db, data, user=""):
     if group["estimated"]:
         raise ValueError(f"Enter the weight of {', '.join(group['estimated'])} in Billing first (now estimated at 24 t).")
     lines = [line for line in group["lines"] if line["pct"] > 0]
-    printed = [{k: line[k] for k in ("number", "oc", "plate", "from", "to", "start", "end", "km", "amount", "pct", "counted")}
+    printed = [{k: line[k] for k in ("number", "oc", "plate", "from", "to", "start", "end", "km", "amount", "pct", "counted",
+                                     "weight_kg", "estimated", "from_tariff", "basis")}
                for line in lines]
     jobs = [{k: job[k] for k in ("id", "day", "plate", "hours", "rate", "amount", "work")} for job in group["workshop"]]
-    cursor = db.execute(
-        "INSERT INTO pay_settlements (driver_id, month, pay_type, pct, monthly_fixed, counted, deducted, pay, lines, status, "
-        "closed_at, closed_by, workshop, workshop_total) VALUES (?,?,?,?,?,?,?,?,?,'Closed',?,?,?,?)",
-        (driver["id"], state["month"], group["pay_type"], group["pct"], group["monthly_fixed"], group["counted"],
-         group["deducted"], group["pay"], json.dumps(printed), stamp(datetime.now(UTC)), user, json.dumps(jobs),
-         group["workshop_total"]))
+    try:
+        cursor = db.execute(
+            "INSERT INTO pay_settlements (driver_id, month, pay_type, pct, monthly_fixed, counted, deducted, pay, lines, status, "
+            "closed_at, closed_by, workshop, workshop_total) VALUES (?,?,?,?,?,?,?,?,?,'Closed',?,?,?,?)",
+            (driver["id"], state["month"], group["pay_type"], group["pct"], group["fixed_applied"], group["counted"],
+             group["deducted"], group["pay"], json.dumps(printed), stamp(datetime.now(UTC)), user, json.dumps(jobs),
+             group["workshop_total"]))
+    except Exception as error:  # sqlite3 or libsql (Turso): the unique close of the month
+        if 'UNIQUE' not in str(error).upper():
+            raise
+        raise ValueError(f"{driver['name']} · {state['month']} is already closed. Refresh Driver pay.") from None
     settlement = cursor.lastrowid
     for job in jobs:  # locked: in this closed record
         db.execute("UPDATE workshop_jobs SET settlement_id=? WHERE id=? AND settlement_id IS NULL", (settlement, job["id"]))
@@ -342,7 +379,7 @@ def export_xlsx(db, data):
     for g in open_groups:
         lines = [l for l in g["lines"] if l["pct"] > 0]
         note = "Pendiente de cerrar: puede cambiar" + (" · faltan precios o pesos" if g["missing"] or g["estimated"] else "")
-        block(g["name"], g["pay_type"], g["pct"], g["monthly_fixed"], lines, g["workshop"], g["counted"], g["pay"], note)
+        block(g["name"], g["pay_type"], g["pct"], g["fixed_applied"], lines, g["workshop"], g["counted"], g["pay"], note)
     rows.extend([[], [("", "")] * 10 + [(f"TOTAL {firm}", "bold"), (round(grand, 2), "euro_bold")]])
     safe = "".join(ch if ch.isascii() and ch.isalnum() else "-" for ch in firm).strip("-")[:40] or "firma"
     body = xlsx.write_workbook(f"{label}", rows, (12, 12, 11, 9, 11, 34, 34, 7, 9, 13, 9, 13, 26))

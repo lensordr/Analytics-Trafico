@@ -16,7 +16,7 @@ import re
 from pathlib import Path
 
 from common import identity, item, text
-from orders import missing_leg, order_stop_rows, tractor_km
+from orders import missing_leg, order_stop_rows, refuse_if_pay_closed, tractor_km
 from deca import settings as company_settings, _pdf_text, _wrap
 from planner import UTC, ZONE, number, parse_time, stamp
 
@@ -204,7 +204,9 @@ def registration(plate):
 
 
 def line_amount(line):
-    """Total of one trip: a total typed by hand, else the rate on the real weight or per trip."""
+    """Total of one trip: a total typed by hand, else the rate on the real weight or per trip.
+    The order's total (price_eur) counts only without a usable rate: Witruck orders carry both, and the weight typed
+    in Billing must keep changing their amount."""
     # A price of 0 (or less) is never a price: the line stays "price missing" (amount None).
     price = line.get("price_eur")
     price = _money(price) if price is not None and price > 0 else None
@@ -282,10 +284,25 @@ def load_order_of(order):
     return number if number.isdigit() else ""
 
 
+def has_price(line):
+    """A route that carries a price: a rate with its basis, or a total on the order (more than 0)."""
+    return bool((line["rate"] or 0) > 0 and line["basis"]) or (line.get("price_eur") or 0) > 0
+
+
+def _priced_route(parts):
+    """The route of an OC that carries the client's price (Witruck puts it only on the delivering route): the first
+    route with a price, else the first route."""
+    return next((l for l in parts if has_price(l)), parts[0])
+
+
+CLIENT_KEYS = ("client_id", "client", "client_vat_pct", "client_vat", "client_index_pct", "by_loading", "client_bank_iban")
+
+
 def _merge_load_orders(db, lines):
     """One invoice line per loading order (OC): the routes of an OC (loaded, parked, taken on by another tractor) are
-    invoiced once, from the loading to the final unloading. The billing data (weight, price, total) is kept on the
-    first route; an OC whose other routes are not delivered yet waits."""
+    invoiced once, from the loading to the final unloading. The price (basis, rate, total, weight) comes from the route
+    that carries it (price_order_id: Billing saves the weight, rate and total there); an OC whose other routes are not
+    delivered yet waits."""
     groups, result = {}, []
     for line in lines:
         oc = line.pop("oc", "")
@@ -310,7 +327,11 @@ def _merge_load_orders(db, lines):
             continue
         oc, parts = entry, sorted(groups[entry], key=lambda l: (l["day"], l["number"]))
         first, last = parts[0], parts[-1]
+        priced = _priced_route(parts)
         line = dict(first)
+        line.update(basis=priced["basis"], rate=priced["rate"], price_eur=priced["price_eur"], price_order_id=priced["order_id"])
+        if not first["client_id"]:
+            line.update({key: priced[key] for key in CLIENT_KEYS})
         line.update(number=f"OC {oc}", oc=oc, order_ids=[l["order_id"] for l in parts], routes=[l["number"] for l in parts],
                     to=last["to"], unload_reference=last["unload_reference"] or first["unload_reference"],
                     unloading_id=last["unloading_id"],
@@ -322,7 +343,9 @@ def _merge_load_orders(db, lines):
                     invoice_id=next((l["invoice_id"] for l in parts if l["invoice_id"]), None),
                     notes=" · ".join(dict.fromkeys(l["notes"] for l in parts if l["notes"])))
         for key in ("weight_kg", "amount_manual", "material"):
-            line[key] = next((l[key] for l in parts if l[key] not in (None, "")), first[key])
+            # Weight and total: the priced route's first (where Billing saves them), else any route's.
+            order = [priced, *parts] if key != "material" else parts
+            line[key] = next((l[key] for l in order if l[key] not in (None, "")), first[key])
         line["amount"] = line_amount(line)
         per_tonne = line["amount_manual"] is None and line["basis"] in ("loading_t", "unloading_t")
         line["missing"] = [label for label, bad in (("weight", per_tonne and not line["weight_kg"]),
@@ -457,12 +480,20 @@ def billing_state(db, data=None):
 
 
 def penalty_count(notes):
-    """Penalizaciones written in an order's notes: "4 penalizaciones" → 4 (several mentions add up); the word alone → 1."""
+    """Penalizaciones written in an order's notes: "4 penalizaciones" → 4 (several mentions add up); the word without a
+    number, or after "sin" / "no", → 0 (the office types the count in Billing › Penalizaciones)."""
     text = str(notes or "")
-    found = [int(n) for n in re.findall(r"(\d+)\s*(?:x\s*)?penalizaci", text, re.IGNORECASE)]
-    if found:
-        return min(sum(found), 999)
-    return 1 if re.search(r"penalizaci", text, re.IGNORECASE) else 0
+    found = [int(m.group(1)) for m in re.finditer(r"(\d+)\s*(?:x\s*)?penalizaci", text, re.IGNORECASE)
+             if not re.search(r"\b(?:sin|no)\s*$", text[:m.start()], re.IGNORECASE)]
+    # The word without a number ("sin penalización", "penalización?") is not a count: the office types it in Billing.
+    return min(sum(found), 999)
+
+
+def penalty_mentioned(notes):
+    """The notes speak of penalizaciones (not "sin penalización" / "no penalizaciones"): shown in Billing to type the count."""
+    text = str(notes or "")
+    return any(not re.search(r"\b(?:sin|no)\s*$", text[:m.start()], re.IGNORECASE)
+               for m in re.finditer(r"penalizaci", text, re.IGNORECASE))
 
 
 def _penalty_lines(db, where="1=1", args=()):
@@ -477,8 +508,8 @@ def _penalty_lines(db, where="1=1", args=()):
     for line in _lines(db, f"o.id IN ({','.join('?' * len(rows))})", list(rows), merge=False):
         row = rows[line["order_id"]]
         count = row["bill_penalties"] if row["bill_penalties"] is not None else penalty_count(row["notes"])
-        if count <= 0:
-            continue
+        if count <= 0 and (row["bill_penalties"] is not None or not penalty_mentioned(row["notes"])):
+            continue  # a word without a number stays listed with 0 until the office types the count
         price = row["penalty_eur"] if row["penalty_eur"] and row["penalty_eur"] > 0 else None
         lines.append({**line, "count": count, "count_typed": row["bill_penalties"] is not None,
                       "from_notes": penalty_count(row["notes"]), "price": price,
@@ -526,6 +557,10 @@ def create_penalty_invoice(db, data, user=""):
     lines = _penalty_lines(db, f"o.id IN ({','.join('?' * len(ids))})", ids)
     if len(lines) != len(ids):
         raise ValueError("A trip has no penalizaciones to invoice any more. Refresh and try again.")
+    lines = [l for l in lines if l["count"] > 0]  # still 0 (count not typed yet): stays for a later invoice
+    if not lines:
+        raise ValueError("Type the number of penalizaciones first.")
+    ids = sorted(l["order_id"] for l in lines)
     all_issuers = issuers(db)
     keys = {(l["client_id"], _issuer_for(l["carrier"], all_issuers)["id"]) for l in lines}
     if keys != {(client["id"], _issuer_for(lines[0]["carrier"], all_issuers)["id"])}:
@@ -542,7 +577,7 @@ def create_penalty_invoice(db, data, user=""):
     plates = sorted({l["plate"] for l in printed if l["plate"]})
     invoice_id, number_text, total, _ = _issue(db, data, user, issuer_id, client["id"], period, plates, None, printed,
                                                manual=True)
-    db.execute(f"UPDATE orders SET penalty_invoice_id=? WHERE id IN ({','.join('?' * len(ids))})", (invoice_id, *ids))
+    _link_orders(db, "penalty_invoice_id", invoice_id, ids)
     count = sum(l["count"] for l in lines)
     return {"id": invoice_id, "number": number_text,
             "message": f"Invoice {number_text} made: {count} penalizaci{'ones' if count > 1 else 'ón'}, total {total:.2f} €."}
@@ -612,16 +647,39 @@ def save_line(db, data):
         raise ValueError("The rate must be more than 0 € (leave it empty if there is no price yet).")
     if values.get("bill_amount") is not None and _money(values["bill_amount"]) <= 0:
         raise ValueError("The total must be more than 0 € (leave it empty to use the rate).")
-    db.execute("UPDATE orders SET " + ",".join(f"{key}=?" for key in values) + " WHERE id=?", (*values.values(), order["id"]))
     oc = load_order_of(order)
-    lines = _lines(db, "(o.load_order=? OR o.number=?) AND o.status='Completed' AND o.invoice_id IS NULL", (oc, oc)) \
+    load = lambda: _lines(db, "(o.load_order=? OR o.number=?) AND o.status='Completed' AND o.invoice_id IS NULL", (oc, oc)) \
         if oc else _lines(db, "o.id=?", (order["id"],))
-    line = next(l for l in lines if order["id"] in l["order_ids"])
+    line = next(l for l in load() if order["id"] in l["order_ids"])
+    # The money of a closed pay month stays as it was paid (all the routes of an OC share one price).
+    refuse_if_pay_closed(db, line["order_ids"])
+    # Weight, rate and total of an OC go on the route that carries its price (the texts stay on the route sent).
+    priced = line.get("price_order_id") or order["id"]
+    money = {key: values.pop(key) for key in ("bill_weight_kg", "bill_rate", "bill_amount") if key in values} \
+        if priced != order["id"] else {}
+    for target, changes in ((order["id"], values), (priced, money)):
+        if changes:
+            db.execute("UPDATE orders SET " + ",".join(f"{key}=?" for key in changes) + " WHERE id=?",
+                       (*changes.values(), target))
+    line = next(l for l in load() if order["id"] in l["order_ids"])
     return {"line": line, "message": f"{line['number']} saved."}
 
 
 def _money(value):
     return round(value + 1e-9, 2)
+
+
+def _link_orders(db, column, invoice_id, ids):
+    """Put the trips on the new invoice, only those still without one (two invoices made at the same time never take
+    the same trip): a trip already invoiced meanwhile undoes the whole invoice."""
+    marks = ",".join("?" * len(ids))
+    taken = db.execute(f"SELECT number FROM orders WHERE id IN ({marks}) AND {column} IS NOT NULL", ids).fetchone()
+    if taken:
+        raise ValueError(f"{taken['number']} is already on an invoice. Refresh and try again.")
+    cursor = db.execute(f"UPDATE orders SET {column}=? WHERE id IN ({marks}) AND {column} IS NULL", (invoice_id, *ids))
+    # rowcount is -1 when a write is only queued (Turso batch): the check above, in the same request, covers it.
+    if cursor.rowcount is not None and cursor.rowcount >= 0 and cursor.rowcount != len(ids):
+        raise ValueError("A trip of this invoice was invoiced meanwhile. Refresh and try again.")
 
 
 def create_invoice(db, data, user=""):
@@ -670,7 +728,7 @@ def create_invoice(db, data, user=""):
                        {**line["edits"], **(edits.get(str(line["order_id"])) or {})})
                for line in lines]
     invoice_id, number_text, total, index_pct = _issue(db, data, user, issuer_id, client_id, period, plates, truck_id, printed)
-    db.execute(f"UPDATE orders SET invoice_id=? WHERE id IN ({','.join('?' * len(ids))})", (invoice_id, *ids))
+    _link_orders(db, "invoice_id", invoice_id, ids)
     if index_pct:
         # The client's next invoice offers indexación again on the same routes.
         routes = {}
@@ -836,7 +894,10 @@ def create_carrier_invoice(db, data, user=""):
     if row is None:
         raise ValueError("Choose the autónomo.")
     carrier = {key.lower(): row[key] for key in row.keys()}
-    issuer_id = data.get("issuer_id") or next(i for i in issuers(db) if i["own"])["id"]
+    # MalcomTrans charges the autónomo: always its own issuer (never an autónomo's series).
+    issuer_id = next(i for i in issuers(db) if i["own"])["id"]
+    if data.get("issuer_id") not in (None, "", issuer_id, str(issuer_id)):
+        raise ValueError("An invoice to an autónomo is always issued by MalcomTrans.")
     raw = data.get("lines")
     if not isinstance(raw, list) or not raw:
         raise ValueError("Add at least one line.")
@@ -919,6 +980,8 @@ def invoiced_amounts(db):
 def cancel_invoice(db, data, user=""):
     """Cancel an invoice: it is deleted, its trips go back to Pending and its number is free for the next invoice."""
     row = _invoice(db, data.get("id"))
+    # Its trips' money is in a closed pay month: that pay is cancelled first.
+    refuse_if_pay_closed(db, [r["id"] for r in db.execute("SELECT id FROM orders WHERE invoice_id=?", (row["id"],))])
     db.execute("UPDATE orders SET invoice_id=NULL WHERE invoice_id=?", (row["id"],))
     db.execute("UPDATE orders SET penalty_invoice_id=NULL WHERE penalty_invoice_id=?", (row["id"],))
     db.execute("DELETE FROM invoices WHERE id=?", (row["id"],))

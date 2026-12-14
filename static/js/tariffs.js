@@ -111,9 +111,10 @@ function updatePricePreview(form){const box=$('#price-preview',form);if(!box)ret
 function applyTariff(form,t){const e=form.elements;e.tariff_id.value=t.id;setSearchSelectValue(form,'client_id',t.client_id);e.rate_basis.value=t.basis;e.rate.value=Number(t.rate)>0?t.rate:'';for(const key of Object.keys(REF_KINDS))if(e[key]&&t[key])e[key].value=t[key];syncTariffBox(form,false);}
 function syncTariffBox(form,auto=true){const box=$('#tariff-box',form);if(!box)return;const e=form.elements,from=e.loading_id.value,to=e.unloading_id.value;
   if(!from||!to){box.innerHTML='';updatePricePreview(form);return;}
-  const all=routeTariffs(from,to,null,formVia(form)),forClient=e.client_id.value?all.filter(t=>t.client_id===Number(e.client_id.value)):all,current=all.find(t=>String(t.id)===e.tariff_id.value);
-  // The route changed: the old tariff's price no longer applies.
-  if(e.tariff_id.value&&!current){e.tariff_id.value='';e.rate.value='';e.rate_basis.value='';}
+  const all=routeTariffs(from,to,null,formVia(form)),forClient=e.client_id.value?all.filter(t=>t.client_id===Number(e.client_id.value)):all;
+  // The route or client changed: the old tariff's price no longer applies. A tariff made inactive since keeps its price on the order.
+  const used=e.tariff_id.value&&(state.tariffs||[]).find(t=>String(t.id)===e.tariff_id.value),via=formVia(form);
+  if(used&&!(used.from_id===Number(from)&&used.to_id===Number(to)&&(!e.client_id.value||used.client_id===Number(e.client_id.value))&&(!via||!tariffVia(used).length||viaKey(tariffVia(used))===viaKey(via)))){e.tariff_id.value='';e.rate.value='';e.rate_basis.value='';}
   // New order (nothing chosen yet): one tariff for this route is applied by itself.
   if(auto&&!e.tariff_id.value&&e.rate.value===''&&forClient.length===1){applyTariff(form,forClient[0]);return;}
   box.innerHTML=!all.length?notice(`No tariff for this route yet. Enter the price below, or <button type="button" class="link-button" data-action="new-tariff-route">add a tariff for this route</button>.`):

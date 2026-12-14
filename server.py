@@ -37,7 +37,7 @@ from carriers import carrier_rows, delete_carrier, save_carrier
 import workshop
 from masters import archive_master, restore_master, save_km_list, save_master, service_done, set_truck_order
 from materials import delete_material, save_material
-from tariffs import delete_tariff, save_tariff
+from tariffs import basis_warning, delete_tariff, save_tariff
 import photos
 from nearby import log_contact, nearby_companies
 from nextloads import next_loads
@@ -862,7 +862,8 @@ class Handler(BaseHTTPRequestHandler):
                 elif path == "/api/carrier-delete":
                     result = delete_carrier(db,data)
                 elif path == "/api/tariffs":
-                    result = {"id":save_tariff(db,data)}
+                    tariff_id = save_tariff(db,data)
+                    result = {"id":tariff_id,"warning":basis_warning(db,tariff_id)}
                 elif path == "/api/tariff-delete":
                     result = delete_tariff(db,data)
                 elif path == "/api/material-delete":

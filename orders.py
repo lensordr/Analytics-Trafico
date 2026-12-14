@@ -7,7 +7,7 @@ import routing
 from common import identity, item, text
 from masters import selected_trailer
 from materials import material_label
-from tariffs import order_price, route_matches
+from tariffs import matching_tariff, order_price
 from planner import WORK_KINDS, Clock, UTC, ZONE, closed_label, number, parse_time, route_plan, stamp, week_key, working_start
 from storage import begin_write, reserve_id, rows
 
@@ -26,6 +26,20 @@ def refuse_if_invoiced(db, order):
         row = db.execute("SELECT number FROM invoices WHERE id=?", (order["invoice_id"],)).fetchone()
         raise ValueError(f"{order['number']} is on invoice {row['number'] if row else order['invoice_id']}: "
                          "cancel the invoice first.")
+
+
+def refuse_if_pay_closed(db, order_ids):
+    """A trip in a driver's closed pay month keeps its money (price, weight, drivers): the pay was recorded from it."""
+    ids = [int(i) for i in order_ids if i]
+    if not ids:
+        return
+    row = db.execute("SELECT o.number, d.name, s.month FROM pay_allocations a "
+                     "JOIN pay_settlements s ON s.id=a.settlement_id AND s.status='Closed' "
+                     "JOIN orders o ON o.id=a.order_id LEFT JOIN drivers d ON d.id=s.driver_id "
+                     f"WHERE a.order_id IN ({','.join('?' * len(ids))}) ORDER BY s.month, a.id LIMIT 1", ids).fetchone()
+    if row:
+        raise ValueError(f"{row['number']} is in the closed pay of {row['name'] or '?'} for {row['month']}: "
+                         "cancel that pay close first (Driver pay).")
 
 
 def cancel_order(db, order_id):
@@ -57,16 +71,16 @@ def edit_order_data(db, data):
     if order["status"] == "Planned":
         raise ValueError(f"{order['number']} is still planned: use Edit.")
     refuse_if_invoiced(db, order)
+    refuse_if_pay_closed(db, [order["id"]])
     stops = [{"kind": row["kind"], "location": {"id": row["location_id"]}} for row in order_stop_rows(db, order["id"])]
     client = data.get("client_id") or None
-    # The order's tariff stays only when it is the chosen client's; else the client's newest active tariff of this route.
+    # The order's tariff stays only when it is the chosen client's; else the client's active tariff of this route
+    # (exact stops before a plain from → to; none when several price bases fit: the office chooses).
     tariff = item(db, "tariffs", order["tariff_id"]) if order["tariff_id"] else None
     if tariff and (not client or tariff["client_id"] != int(client)):
         tariff = None
     if client and not tariff:
-        tariff = next((t for t in db.execute(
-            "SELECT * FROM tariffs WHERE client_id=? AND from_id=? AND to_id=? AND active=1 ORDER BY price_date DESC, id DESC",
-            (int(client), stops[0]["location"]["id"], stops[-1]["location"]["id"])) if route_matches(t, stops)), None)
+        tariff = matching_tariff(db, client, stops)
     values = order_price(db, {**data, "client_id": client, "tariff_id": tariff["id"] if tariff else None}, stops)
     if values["rate"] is None and values["price_eur"] is None and tariff and (tariff["rate"] or 0) > 0:
         values.update(rate_basis=tariff["basis"], rate=tariff["rate"])  # no price typed: the tariff's
@@ -540,6 +554,7 @@ def create_order(db, data):
     # All reads and checks first, then every write at the end: on Turso the writes go out as one batch.
     if data.get("id"):
         refuse_if_invoiced(db, item(db, "orders", data["id"]))
+        refuse_if_pay_closed(db, [data["id"]])
     begin_write(db)
     truck, driver, trailer_item, stops, pickup, initial, route, plan = build_plan(db, data)
     # Trailer plates typed as text are created with this order; give them ids now.
@@ -675,6 +690,7 @@ def assign_tractor(db, data):
     stops move when the pickup makes them late."""
     order = item(db, "orders", data.get("order_id"))
     refuse_if_invoiced(db, order)
+    refuse_if_pay_closed(db, [order["id"]])  # the drivers of its parts share its money
     if order["status"] in ("Cancelled", "Completed"):
         raise ValueError(f"This order is {order['status'].lower()}.")
     stops = order_stop_rows(db, order["id"])
@@ -780,6 +796,7 @@ def park_after_stop(db, data):
     it is taken off the tractor and the first tractor is free from there."""
     order = item(db, "orders", data.get("order_id"))
     refuse_if_invoiced(db, order)
+    refuse_if_pay_closed(db, [order["id"]])  # the drivers of its parts share its money
     if order["status"] in ("Cancelled", "Completed"):
         raise ValueError(f"This order is {order['status'].lower()}.")
     stops = order_stop_rows(db, order["id"])
