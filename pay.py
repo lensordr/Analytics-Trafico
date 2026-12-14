@@ -506,7 +506,7 @@ def export_xlsx(db, data):
         rows.append([f"NIF {company['nif']}"])
     if own:
         rows.append([f"Facturar a: {own['name']}" + (f" · NIF {own['nif']}" if own.get("nif") else "")])
-    head = [(h, "head") for h in ("Fecha carga", "Fecha descarga", "Viaje", "OC", "Tractor", "Origen", "Destino", "Km",
+    head = [(h, "head") for h in ("Fecha carga", "Fecha descarga", "Viaje", "OC", "Tractor", "Remolque", "Origen", "Destino", "Km",
                                   "Peso kg", "Importe viaje", "% este mes", "Importe")]
     grand = 0.0
 
@@ -516,12 +516,13 @@ def export_xlsx(db, data):
         for l in lines:
             amount = l.get("amount")
             rows.append([_es_day(l.get("start")), _es_day(l.get("end")), l.get("number", ""), l.get("oc") or l.get("number", ""),
-                         billing.registration(l.get("plate", "")), l.get("from", ""), l.get("to", ""), round(l.get("km") or 0),
+                         billing.registration(l.get("plate", "")), billing.registration(l.get("trailer", "")), l.get("from", ""), l.get("to", ""),
+                         round(l.get("km") or 0),
                          round(l["weight_kg"]) if l.get("weight_kg") else "",
                          (amount, "euro") if amount is not None else "sin precio", l.get("pct"),
                          (l["counted"], "euro") if l.get("counted") is not None else ""]
                         + (["≈ estimado a 24 t (sin peso)"] if l.get("estimated") else ["precio de la ruta (tarifa)"] if l.get("from_tariff") else []))
-        total = [("", "")] * 10
+        total = [("", "")] * 11
         rows.append(total + [("Suma viajes", "bold"), (round(counted, 2), "euro_bold")])
         if kind == "autonomo_local" and lines:
             rows.append(total + [f"− {pct:g} %", (-round(counted * pct / 100, 2), "euro")])
@@ -529,7 +530,7 @@ def export_xlsx(db, data):
                 rows.append(total + ["− Remolque (fijo mes)", (-round(fixed, 2), "euro")])
         for job in jobs:
             rows.append([job.get("day", "")[8:10] + "/" + job.get("day", "")[5:7] + "/" + job.get("day", "")[:4], "", "Taller", "",
-                         job.get("plate", ""), f"{job.get('hours'):g} h × {job.get('rate'):g} €/h", job.get("work", ""), "", "", "",
+                         job.get("plate", ""), "", f"{job.get('hours'):g} h × {job.get('rate'):g} €/h", job.get("work", ""), "", "", "",
                          "− Taller", (-round(job.get("amount") or 0, 2), "euro")])
         rows.append(total + [("Total a facturar", "bold"), (round(pay, 2), "euro_bold")])
         grand += pay
@@ -606,10 +607,10 @@ def export_xlsx(db, data):
                         note, g["pending_penalties"])
             continue
         block(g["name"], g["pay_type"], g["pct"], g["fixed_applied"], lines, g["workshop"], g["counted"], g["pay"], note)
-    rows.extend([[], [("", "")] * 10 + [(f"TOTAL {firm}", "bold"), (round(grand, 2), "euro_bold")]])
     local = any(g["pay_type"] == "autonomo_local" for g in open_groups) or \
         any(s["pay_type"] == "autonomo_local" and s.get("extras") is not None for s in closed)
+    rows.extend([[], [("", "")] * (10 if local else 11) + [(f"TOTAL {firm}", "bold"), (round(grand, 2), "euro_bold")]])
     safe = "".join(ch if ch.isascii() and ch.isalnum() else "-" for ch in firm).strip("-")[:40] or "firma"
-    widths = (14, 11, 10, 10, 30, 30, 12, 7, 9, 9, 11, 11, 7, 26, 30) if local else (12, 12, 11, 9, 11, 34, 34, 7, 9, 13, 9, 13, 26)
+    widths = (14, 11, 10, 10, 30, 30, 12, 7, 9, 9, 11, 11, 7, 26, 30) if local else (12, 12, 11, 9, 11, 11, 34, 34, 7, 9, 13, 9, 13, 26)
     body = xlsx.write_workbook(f"{label}", rows, widths)
     return f"Viajes-{month}-{safe}.xlsx", body

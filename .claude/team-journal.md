@@ -238,3 +238,6 @@ Kept by the manager. Newest first. Each entry: date · team(s) · task · result
 
 ## 2026-12-14 · "dataCheckCount is not defined" on start/refresh (committed and pushed, user OK)
 - Manager: the page loads ~30 scripts at once; ThreadingHTTPServer backlog 5 refused some on Windows, so a script (today.js) was missing. Server.request_queue_size = 128; sw.js retries a failed GET once. Burst test 30 scripts x2 x10: 0 failures.
+
+## 2026-12-14 · Trailer on Driver pay trips (committed and pushed, user OK)
+- Manager: Driver pay screen shows tractor + trailer per trip; Excel of company drivers / autónomo internacional gets a Remolque column (local autónomos already had it). Test test_trailer_shown_for_every_pay_type; checked on a live copy.

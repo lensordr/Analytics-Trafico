@@ -96,6 +96,19 @@ class PayExportTests(unittest.TestCase):
             self.assertEqual(line[head.index("Total −8 %")], 466.26)  # less 8 % on the trip
             self.assertIn("sin facturar aún", line[head.index("Nota")])
 
+    def test_trailer_shown_for_every_pay_type(self):
+        with connect(self.database) as db:
+            self.trip(db, rate_basis="trip", rate=500)
+            _, lines = self.lines(db)
+            self.assertEqual(next(iter(lines.values()))["trailer"], "TR-001")  # the Driver pay screen
+            for kind in ("autonomo_local", "employee", "autonomo_int"):
+                pay.save_profile(db, {"driver_id": self.driver, "pay_type": kind, "pct": 16 if kind == "employee" else 8,
+                                      "monthly_fixed": 0})
+                rows = list(xlsx.read_workbook(pay.export_xlsx(db, {"month": "2030-01", "carrier": "Firma Uno SL"})[1]).values())[0]
+                head = next(row for row in rows if "Remolque" in row)
+                line = next(row for row in rows if "AUTO-001" in row)
+                self.assertEqual(line[head.index("Remolque")], "TR-001", kind)
+
     def test_closed_month_excel_keeps_the_weight(self):
         with connect(self.database) as db:
             order = self.trip(db, rate_basis="loading_t", rate=20)
