@@ -635,7 +635,10 @@ def initialize(target):
             updated_by TEXT NOT NULL DEFAULT '')""")
         db.execute("CREATE INDEX IF NOT EXISTS workshop_jobs_pay ON workshop_jobs(pay_month, driver_id)")
         settlement_columns = {row["name"].lower() for row in db.execute("PRAGMA table_info(pay_settlements)")}
-        for column, kind in (("workshop", "TEXT NOT NULL DEFAULT '[]'"), ("workshop_total", "REAL NOT NULL DEFAULT 0")):
+        # extras (JSON): the indexación and penalizaciones rows an autónomo local was paid in the record (empty in the
+        # records closed before they were paid).
+        for column, kind in (("workshop", "TEXT NOT NULL DEFAULT '[]'"), ("workshop_total", "REAL NOT NULL DEFAULT 0"),
+                             ("extras", "TEXT")):
             if column not in settlement_columns:
                 db.execute(f"ALTER TABLE pay_settlements ADD COLUMN {column} {kind}")
         # A driver's month is Closed once (two closes at the same time would pay it twice). Old data with a duplicate
