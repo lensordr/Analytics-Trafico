@@ -231,3 +231,6 @@ Kept by the manager. Newest first. Each entry: date · team(s) · task · result
 - User: 8% off each trip, base = invoiced price (without indexación), indexación and penalties also go to the autónomo minus 8%, trailer 1,000 € still deducted automatically before the total. Example: Downloads/viajes_NAZARII.pdf.
 - facturare team: pay.py per-row net; indexación rows per client invoice (driver's indexed trips, invoice month), penalty rows per trip month from penalty invoices, pending penalties as a note; carried to the next open month if the invoice month was already closed; close_month records extras (pay_settlements.extras), cancelling frees them; old closed records untouched; company drivers / autónomo internacional unchanged. New Excel layout (OC, fecha, tractora, remolque, origen, destino, material, tn, €/t, €/t −8%, total, total −8%, IVA, cliente, nota). pay.js shows the same.
 - Live copy Nov: Serhii 6,856.63 → 9,705.76 (+552 indexación, +2,297 penalties), other locals similar; Dec only rounding. 164 tests OK.
+
+## 2026-12-14 · Client filter on Done invoices (committed and pushed, user OK)
+- Manager: Billing > Done · invoices has a Client select (count + total of the chosen client). Checked in the browser on a live copy.
