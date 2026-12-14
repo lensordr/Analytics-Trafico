@@ -234,3 +234,4 @@ Kept by the manager. Newest first. Each entry: date · team(s) · task · result
 
 ## 2026-12-14 · Client filter on Done invoices (committed and pushed, user OK)
 - Manager: Billing > Done · invoices has a Client select (count + total of the chosen client). Checked in the browser on a live copy.
+- Manager: the client filter is now a text box (typed, accent/case-insensitive), user asked. Committed and pushed.
