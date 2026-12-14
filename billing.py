@@ -15,6 +15,7 @@ import json
 import re
 from pathlib import Path
 
+from carriers import carrier_key
 from common import identity, item, text
 from orders import missing_leg, order_stop_rows, refuse_if_pay_closed, tractor_km
 from deca import settings as company_settings, _pdf_text, _wrap
@@ -181,7 +182,9 @@ def _issuer(db, issuer_id):
 
 def _issuer_for(carrier, all_issuers):
     own = next(i for i in all_issuers if i["own"])
-    return next((i for i in all_issuers if not i["own"] and i["carrier"].casefold() == (carrier or "").casefold()), own)
+    # Same firm whatever the writing ("Lusax Star S.L" = "LUSAX STAR, S.L"): a typo does not fall back to MalcomTrans.
+    key = carrier_key(carrier)
+    return next((i for i in all_issuers if not i["own"] and key and carrier_key(i["carrier"]) == key), own)
 
 
 MONTHS_ES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]

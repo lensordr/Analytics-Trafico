@@ -10,6 +10,7 @@ undoing that close frees it again. The mechanics' hours per month (to pay them) 
 import re
 from datetime import date, datetime
 
+from carriers import firm_names
 from common import identity, item, text
 from planner import UTC, number, stamp
 
@@ -153,7 +154,7 @@ def review_job(db, data, user=""):
                    "reviewed_at=?, reviewed_by=? WHERE id=?", (now, user, job["id"]))
         return {"message": f"{job['plate']} · {job['day']}: our cost, not charged."}
     driver = item(db, "drivers", data.get("driver_id"))
-    if (driver.get("carrier") or "MalcomTrans").strip().lower() in ("", "malcomtrans", "malcom trans"):
+    if (firm_names(db).get(driver["id"]) or "MalcomTrans").strip().lower() in ("", "malcomtrans", "malcom trans"):
         raise ValueError(f"{driver['name']} is a MalcomTrans driver: only autónomos are charged.")
     hourly = number(data, "rate", None, 0.01, 1000)
     month = _month(data.get("pay_month"))

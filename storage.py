@@ -394,6 +394,8 @@ def initialize(target):
             db.execute("ALTER TABLE drivers ADD COLUMN dni_nie TEXT NOT NULL DEFAULT ''")
         if "weekend_away" not in columns:  # 1 = stays on the road at weekends (no return to the base)
             db.execute("ALTER TABLE drivers ADD COLUMN weekend_away INTEGER NOT NULL DEFAULT 0")
+        if "carrier_id" not in {c.lower() for c in columns}:  # the driver's firm: a row of carriers (NULL = MalcomTrans / not linked)
+            db.execute("ALTER TABLE drivers ADD COLUMN carrier_id INTEGER")
         for table in ("trucks", "orders"):
             columns = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
             if "trailer_id" not in columns:
@@ -642,6 +644,10 @@ def initialize(target):
                           "HAVING COUNT(*)>1 LIMIT 1").fetchone():
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS pay_settlements_closed ON pay_settlements(driver_id, month) "
                        "WHERE status='Closed'")
+        # Drivers not linked to their carrier yet: linked when their text names one carrier (case, accents, spaces,
+        # punctuation, S.L. ignored). The text is kept; no match = stays as before (Data to complete lists them).
+        from carriers import link_drivers
+        link_drivers(db)
         order_columns = {row["name"].lower() for row in db.execute("PRAGMA table_info(orders)")}
         for column, kind in (("bill_weight_kg", "REAL"), ("bill_km", "REAL"), ("bill_material", "TEXT"),
                              ("bill_rate", "REAL"), ("bill_amount", "REAL"), ("invoice_id", "INTEGER REFERENCES invoices(id)"),

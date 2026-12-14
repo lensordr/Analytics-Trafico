@@ -1,11 +1,22 @@
 'use strict';
 // Carriers: who drives for us (autónomos, transport companies), with which tractors, and their company data.
-// The link is the carrier name written on each driver; the company data are saved apart (state.carriers).
+// Each driver is linked to its carrier (drivers.carrier_id → state.carriers); old unlinked drivers go by their text.
 let carrierQuery='',carrierOld=false;
 const carrierKey=v=>String(v||'').trim().toLowerCase();
 const isOwnCarrier=name=>/malcom/i.test(name||'');
+// The firm shown for a driver: its linked carrier's name, else the text written on it.
+const driverFirm=d=>(state.carriers||[]).find(c=>c.id===d.carrier_id)?.name||d.carrier||'MalcomTrans';
+// A driver whose firm is neither MalcomTrans nor a saved carrier: pay, Excel and issuer go by a text nobody checks.
+const firmUnlinked=d=>!d.carrier_id&&!isOwnCarrier(d.carrier||'MalcomTrans');
+// Drivers form: the firm is picked from Carriers ("own" = MalcomTrans, no carrier row). An old unlinked text stays
+// selectable as it is until a carrier is chosen.
+function carrierPicker(d){const own=isOwnCarrier(d.carrier||'MalcomTrans'),value=d.carrier_id||(own?'own':'keep');
+  const entries=[{id:'own',label:own&&d.carrier?d.carrier:'MalcomTrans',value:own&&d.carrier?d.carrier:'MalcomTrans',hint:'Own company'},
+    ...(value==='keep'?[{id:'keep',label:d.carrier,value:d.carrier,hint:'⚠ Not in Carriers: choose the carrier'}]:[]),
+    ...[...(state.carriers||[])].sort((a,b)=>a.name.localeCompare(b.name)).map(c=>({id:c.id,label:c.name,value:c.name,hint:[c.kind,c.legal_name&&c.legal_name!==c.name?c.legal_name:''].filter(Boolean).join(' · ')}))];
+  return searchSelectField('Carrier / company','carrier_id',entries,value,{snapshotName:'carrier',required:true,empty:'Choose the carrier',placeholder:'Search a carrier…',noResults:'No matching carrier. Add its company data in Carriers first.'});}
 function carrierList(){const map=new Map();const entry=name=>{const k=carrierKey(name);if(!k)return null;if(!map.has(k))map.set(k,{name:String(name).trim(),data:null,drivers:[],trucks:[]});return map.get(k);};
-  for(const d of state.drivers||[]){const e=entry(d.carrier||'MalcomTrans');e.drivers.push(d);}
+  for(const d of state.drivers||[]){const e=entry(driverFirm(d));e.drivers.push(d);}
   for(const c of state.carriers||[]){const e=entry(c.name);e.data=c;e.name=c.name;}
   for(const e of map.values()){const ids=new Set(e.drivers.filter(d=>d.active).map(d=>d.id));e.trucks=(state.trucks||[]).filter(t=>!t.archived_at&&ids.has(t.driver_id));e.active=ids.size>0;}
   return [...map.values()].sort((a,b)=>isOwnCarrier(b.name)-isOwnCarrier(a.name)||b.active-a.active||a.name.localeCompare(b.name));}

@@ -11,13 +11,14 @@ trip was paid in it, so nothing is counted twice; cancelling the record makes th
 Workshop jobs the office charged to an autónomo (workshop.py) are taken off that driver's pay of their pay month;
 closing the month records them (and locks them), cancelling the record frees them again.
 A trip without any price on its order takes the price of its route in Tariffs (client, loading, unloading).
-Each autónomo firm (the carrier written on its drivers) gets an Excel of the month to invoice us (export_xlsx).
+Each autónomo firm (the carrier linked to its drivers) gets an Excel of the month to invoice us (export_xlsx).
 """
 import json
 from datetime import datetime
 
 import billing
 import workshop
+from carriers import firm_names
 import xlsx
 from common import item, text
 from orders import tractor_segments
@@ -44,13 +45,13 @@ def profiles(db):
     saved = {row["driver_id"]: dict(row) for row in db.execute("SELECT * FROM pay_profiles")}
     operation = {row["driver_id"]: row["operation"] for row in db.execute(
         "SELECT driver_id, operation FROM trucks WHERE driver_id IS NOT NULL AND archived_at IS NULL")}
-    result = {}
-    for driver in db.execute("SELECT id, name, carrier FROM drivers"):
+    result, firms = {}, firm_names(db)
+    for driver in db.execute("SELECT id, name FROM drivers"):
         if driver["id"] in saved:
             p = saved[driver["id"]]
             result[driver["id"]] = {"pay_type": p["pay_type"], "pct": p["pct"], "monthly_fixed": p["monthly_fixed"], "saved": True}
             continue
-        own = "malcom" in (driver["carrier"] or "malcom").casefold()
+        own = "malcom" in (firms.get(driver["id"]) or "malcom").casefold()
         kind = "employee" if own else "autonomo_int" if operation.get(driver["id"]) == "International" else "autonomo_local"
         result[driver["id"]] = {"pay_type": kind, "pct": PAY_TYPES[kind][1], "monthly_fixed": PAY_TYPES[kind][2], "saved": False}
     return result
@@ -166,7 +167,7 @@ def month_state(db, data):
         allocations.setdefault((row["order_id"], row["first_seq"]), []).append(dict(row))
     all_profiles = profiles(db)
     names = {row["id"]: row["name"] for row in db.execute("SELECT id, name FROM drivers")}
-    firms = {row["id"]: (row["carrier"] or "").strip() for row in db.execute("SELECT id, carrier FROM drivers")}
+    firms = firm_names(db)  # the linked carrier's name, else the text on the driver
     plates = {row["id"]: row["plate"] for row in db.execute("SELECT id, plate FROM trucks")}
     closed_for = {row["driver_id"] for row in db.execute(
         "SELECT driver_id FROM pay_settlements WHERE month=? AND status='Closed'", (month,))}

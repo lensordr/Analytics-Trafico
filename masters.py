@@ -289,9 +289,20 @@ def save_master(db, kind, data, notes=None):
             document = item(db, "drivers", data["id"])["dni_nie"]
         values = {"name": text(data, "name"), "phone": text(data, "phone", False, 60),
                   "dni_nie": document,
-                  "carrier": text(data, "carrier", False) or "MalcomTrans",
+                  "carrier": text(data, "carrier", False) or "MalcomTrans", "carrier_id": None,
                   "weekend_away": 1 if data.get("weekend_away") else 0,
                   "active": 1 if data.get("active", True) else 0}
+        # The firm: a carrier chosen from Carriers (its name is kept as the text), "own" = MalcomTrans (no carrier row),
+        # else the text as written (old forms, imports), linked when it names exactly one carrier.
+        chosen = str(data.get("carrier_id") or "").strip()
+        if chosen.isdigit():
+            carrier = db.execute("SELECT id, name FROM carriers WHERE id=?", (int(chosen),)).fetchone()
+            if carrier is None:
+                raise ValueError("This carrier no longer exists. Refresh and try again.")
+            values["carrier"], values["carrier_id"] = carrier["name"], carrier["id"]
+        elif chosen != "own":
+            from carriers import match_carrier
+            values["carrier_id"] = match_carrier(db, values["carrier"])
         refuse_duplicate_driver(db, values, item(db, "drivers", data["id"]) if data.get("id") else {})
     elif kind == "trailers":
         values = {"plate":text(data,"plate",True,30).upper(),
