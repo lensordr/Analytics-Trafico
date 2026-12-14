@@ -21,6 +21,11 @@ class TursoReplica:
 
     SYNC_INTERVAL = 30  # seconds between background pulls when only reading
     STALE_AFTER = 300  # a read waits for a pull only if the background pulls stopped for this long
+    # libsql has no network timeout: a hung Turso call keeps the lock. Other requests wait at most
+    # LOCK_WAIT seconds, then fail with a message instead of piling up forever; /healthz then answers 503.
+    LOCK_WAIT = 60
+    HEALTH_WAIT = 5  # /healthz waits this long for the lock
+    HEALTH_STALE = 180  # no successful sync for this long (6 background rounds): unhealthy
 
     def __init__(self, local_path, url, token):
         import libsql  # only needed when Turso is configured
@@ -47,14 +52,34 @@ class TursoReplica:
             except Exception as error:  # network hiccup: try again next round
                 print(f"Turso background sync failed: {error}", flush=True)
 
+    @contextmanager
+    def _locked(self, wait=None):
+        if not self._lock.acquire(timeout=self.LOCK_WAIT if wait is None else wait):
+            raise sqlite3.OperationalError("The cloud database (Turso) is not answering. Try again in a minute.")
+        try:
+            yield
+        finally:
+            self._lock.release()
+
     def sync(self):
-        with self._lock:
+        with self._locked():
             self._conn.sync()
             self._last_sync = time.monotonic()
 
+    def health_problem(self):
+        """None when the database answers; else the reason. Cheap: no sync, one local query."""
+        if time.monotonic() - self._last_sync > self.HEALTH_STALE:
+            return "no successful sync with Turso for %d s" % (time.monotonic() - self._last_sync)
+        try:
+            with self._locked(self.HEALTH_WAIT):
+                self._conn.execute("SELECT 1").fetchone()
+        except Exception as error:
+            return str(error)
+        return None
+
     @contextmanager
     def session(self, fresh=False):
-        with self._lock:
+        with self._locked():
             # Saves check conflicts against the latest data (another copy may have written meanwhile).
             if fresh or time.monotonic() - self._last_sync > self.STALE_AFTER:
                 self.sync()
@@ -218,7 +243,9 @@ class _LibsqlConnection:
             return
         token = secrets.token_hex(12)
         script = ("PRAGMA foreign_keys = ON;\nBEGIN IMMEDIATE;\n" + ";\n".join(self.pending) +
-                  ";\nDELETE FROM write_receipts;\n"
+                  # Only old receipts are removed: another copy saving right after us must not delete ours
+                  # (our save would then look failed, and saving again could create a duplicate order).
+                  ";\nDELETE FROM write_receipts WHERE at < datetime('now', '-1 day');\n"
                   f"INSERT INTO write_receipts (token, at) VALUES ('{token}', datetime('now'));\nCOMMIT;")
         self.pending, self.deferred = [], False
         try:
@@ -229,10 +256,27 @@ class _LibsqlConnection:
             except ValueError:
                 pass
             raise _translate(exc) from None
-        self.after_flush()
+        try:
+            self.after_flush()
+        except Exception as exc:
+            # The batch was sent; only reading back the result failed: saving again could duplicate it.
+            raise sqlite3.OperationalError("The cloud database did not confirm the save. It may have been saved: "
+                                           "refresh and check before saving again.") from exc
         if self._conn.execute("SELECT 1 FROM write_receipts WHERE token=?", (token,)).fetchone() is None:
             raise sqlite3.OperationalError("The change was not saved in the cloud database (nothing was changed). "
                                            "Refresh and try again; the data may have changed meanwhile.")
+
+
+def health_problem(target):
+    """None when the database answers a cheap query, else the reason (for /healthz)."""
+    if isinstance(target, TursoReplica):
+        return target.health_problem()
+    try:
+        with connect(target) as db:
+            db.execute("SELECT 1").fetchone()
+    except Exception as error:
+        return str(error)
+    return None
 
 
 def begin_write(db):

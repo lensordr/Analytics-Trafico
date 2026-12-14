@@ -17,7 +17,9 @@ COOKIE = "mt_session"
 SESSION_DAYS = 30
 MAX_FAILURES = 8          # wrong passwords per address ...
 FAILURE_WINDOW = 15 * 60  # ... within 15 minutes, then wait
-MAX_TOTAL_FAILURES = 200  # from all addresses together in the same window: pause all logins
+MAX_USER_FAILURES = 20    # wrong passwords for one dispatcher name from all addresses together in the same window
+# No limit for all addresses together: an attacker hammering from many addresses must not lock everyone out.
+# A name blocked by MAX_USER_FAILURES still signs in from an address where it signed in before.
 MIN_PASSWORD = 10
 NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,39}")
 
@@ -43,7 +45,8 @@ class Auth:
         self.service_users = {name.strip().lower() for name in service_users if name.strip()}
         # A fixed SESSION_SECRET keeps you logged in across server restarts.
         self.secret = (secret or secrets.token_hex(32)).encode()
-        self._failures = {}
+        self._failures = {}  # ("address", ip) or ("user", name) -> times of wrong passwords
+        self._trusted = set()  # (name, ip) that signed in correctly since the server started
         self._lock = threading.Lock()
 
     @property
@@ -96,15 +99,19 @@ class Auth:
     def valid(self, cookie_header):
         return self.user(cookie_header) is not None
 
-    def blocked(self, address):
+    def blocked(self, address, user=""):
+        """Too many wrong passwords from this address, or for this dispatcher name (from any address)."""
+        user = str(user or "").strip().lower()
         now = time.monotonic()
         with self._lock:
             for key in list(self._failures):
                 self._failures[key] = [at for at in self._failures[key] if now - at < FAILURE_WINDOW]
                 if not self._failures[key]:
                     del self._failures[key]
-            total = sum(len(times) for times in self._failures.values())
-            return len(self._failures.get(address, [])) >= MAX_FAILURES or total >= MAX_TOTAL_FAILURES
+            if len(self._failures.get(("address", address), [])) >= MAX_FAILURES:
+                return True
+            return (user in self.users and (user, address) not in self._trusted
+                    and len(self._failures.get(("user", user), [])) >= MAX_USER_FAILURES)
 
     def check(self, address, password, user=""):
         """The signed-in user name ('' for the shared password) when right, else None; wrong attempts are counted."""
@@ -112,8 +119,14 @@ class Auth:
         expected = self.users.get(user) if self.users else self.password
         if self.enabled and expected is not None and hmac.compare_digest(str(password).encode(), expected.encode()):
             with self._lock:
-                self._failures.pop(address, None)
+                self._failures.pop(("address", address), None)
+                if self.users:
+                    if len(self._trusted) > 1000:
+                        self._trusted.clear()
+                    self._trusted.add((user, address))
             return user if self.users else ""
         with self._lock:
-            self._failures.setdefault(address, []).append(time.monotonic())
+            self._failures.setdefault(("address", address), []).append(time.monotonic())
+            if user in self.users:  # only real names: made-up names would just fill the memory
+                self._failures.setdefault(("user", user), []).append(time.monotonic())
         return None

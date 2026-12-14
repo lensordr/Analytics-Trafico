@@ -43,7 +43,7 @@ from nearby import log_contact, nearby_companies
 from nextloads import next_loads
 from orders import cancel_order, repeat_pickup, assign_tractor, park_after_stop, relay_picked_up, set_card_order, edit_order_data, build_plan, carry_clock, create_order, set_stop_status, update_stop_eta, uses_rules, move_order, order_overlaps, overlap_map
 from planner import UTC, ZONE, parse_time, stamp
-from storage import TursoReplica, backup_to, connect, rows
+from storage import TursoReplica, backup_to, connect, health_problem, rows
 from upcoming import weekly_availability
 
 ROOT = Path(__file__).resolve().parent
@@ -169,6 +169,9 @@ class Handler(BaseHTTPRequestHandler):
         if not 0 < length < 2000:
             return self.login_page("Enter the password.",400)
         form = dict(parse_qsl(self.rfile.read(length).decode("utf-8","replace")))
+        # Limits per address and per dispatcher name (see auth.py): an attack from elsewhere does not lock you out.
+        if self.auth.blocked(address,form.get("user","")):
+            return self.login_page("Too many wrong passwords. Wait 15 minutes and try again.",429)
         user = self.auth.check(address,form.get("password",""),form.get("user",""))
         if user is not None:
             return self.redirect("/",self.auth.new_cookie(self.https(),user))
@@ -310,6 +313,8 @@ class Handler(BaseHTTPRequestHandler):
             state["card_order"] = [dict(row) for row in db.execute("SELECT * FROM card_order")]
             # Daily planning ⚠: the other orders each order overlaps (same tractor, driver or trailer at the same time).
             state["overlaps"] = overlap_map(db)
+            # Banner when the office PC has not made a backup / copied the photos for a few days (also seen online).
+            state["safety_warnings"] = autobackup.warnings(db)
         folder = getattr(self.server,"backup_folder",None)
         newest = autobackup.latest(folder) if folder else None
         state["auto_backup"] = {"enabled": bool(folder), "latest": stamp(datetime.fromtimestamp(newest.stat().st_mtime,UTC)) if newest else None,
@@ -488,7 +493,7 @@ class Handler(BaseHTTPRequestHandler):
             user = ""
             if self.auth.enabled:
                 address = self.client_address_text()
-                if self.auth.blocked(address):
+                if self.auth.blocked(address, params.get("user","")):
                     return self.connector_page(params, "Too many wrong passwords. Wait 15 minutes and try again.", 429)
                 user = self.auth.check(address, params.get("password",""), params.get("user",""))
                 if user is None:
@@ -549,11 +554,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_body(400, {"error": str(error)})
         return self.send_body(status, body)
 
+    def healthz(self):
+        # Render and the uptime monitor: 503 when the database does not answer (one cheap local query, no sync).
+        problem = health_problem(getattr(self.server,"database",None))
+        if problem:
+            print(f"Health check failed: {problem}",flush=True)
+            return self.send_body(503,{"ok":False,"error":"database"},headers={"Cache-Control":"no-store"})
+        return self.send_body(200,{"ok":True})
+
     def do_HEAD(self):
         # Uptime monitors (UptimeRobot) check with HEAD: same answer as GET, without the body.
         path = urlsplit(self.path).path
         if path == "/healthz" and self.valid_host():
-            return self.send_body(200,{"ok":True})
+            return self.healthz()
         return self.send_body(405,{"error":"Use GET"})
 
     def do_GET(self):
@@ -561,7 +574,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_body(403,{"error":"Invalid host"})
         path = urlsplit(self.path).path
         if path == "/healthz":
-            return self.send_body(200,{"ok":True})
+            return self.healthz()
         if path == "/login":
             return self.redirect("/") if self.auth.enabled and self.signed_in() else self.login_page() if self.auth.enabled else self.redirect("/")
         if path == "/logout":
