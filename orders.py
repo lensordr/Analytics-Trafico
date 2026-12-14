@@ -4,12 +4,12 @@ import json
 from datetime import datetime, timedelta
 
 import routing
-from common import identity, item, text
+from common import Changed, identity, item, text
 from masters import selected_trailer
 from materials import material_label
 from tariffs import matching_tariff, order_price
 from planner import WORK_KINDS, Clock, UTC, ZONE, closed_label, number, parse_time, route_plan, stamp, week_key, working_start
-from storage import begin_write, reserve_id, rows
+from storage import begin_write, current_order_version, reserve_id, rows
 
 STOP_KINDS = ("Loading", "Unloading", "Trailer swap", "Tractor change")
 QUICK_STOPS = ("Trailer swap", "Tractor change")  # 0.5 h by default: hooking or unhooking a trailer
@@ -42,6 +42,14 @@ def refuse_if_pay_closed(db, order_ids):
                          "cancel that pay close first (Driver pay).")
 
 
+def refuse_if_changed(db, data):
+    """Two dispatchers on the same order: the form sends the version it loaded; a save over someone else's change is
+    refused (an older open page without the version saves as before)."""
+    if data.get("id") and data.get("version") and current_order_version(db, data["id"]) != data["version"]:
+        number = item(db, "orders", data["id"])["number"]
+        raise Changed(f"{number} was changed meanwhile by someone else — reload it (close the form and open the order again).")
+
+
 def cancel_order(db, order_id):
     """Cancel an order: only while it is Planned (no stop confirmed) and not on an invoice."""
     order = item(db, "orders", order_id)
@@ -66,6 +74,7 @@ def edit_order_data(db, data):
     """Client, price, references and notes of a trip already under way or delivered (not on an invoice).
     The stops, times, vehicles and confirmations stay as they are: only the full Edit (planned orders) changes those."""
     order = item(db, "orders", data.get("id"))
+    refuse_if_changed(db, data)
     if order["status"] == "Cancelled":
         raise ValueError(f"{order['number']} is cancelled.")
     if order["status"] == "Planned":
@@ -703,6 +712,7 @@ def next_order_number(db):
 def create_order(db, data):
     # All reads and checks first, then every write at the end: on Turso the writes go out as one batch.
     if data.get("id"):
+        refuse_if_changed(db, data)
         refuse_if_invoiced(db, item(db, "orders", data["id"]))
         refuse_if_pay_closed(db, [data["id"]])
     begin_write(db)

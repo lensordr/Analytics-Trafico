@@ -1,6 +1,10 @@
 """Directory: tractors, trailers, drivers and saved locations (save, archive, restore)."""
 
+import json
+import re
+import unicodedata
 from datetime import datetime
+from difflib import SequenceMatcher
 
 from common import item, text
 from names import proper_name
@@ -200,6 +204,82 @@ def last_place(db, truck_id):
     return item(db, "locations", best[1]) if best else None
 
 
+def _plain(value):
+    """Case, accents, punctuation and spaces do not make another name: "Recieder S.L.," = "RECIEDER SL"."""
+    value = unicodedata.normalize("NFKD", value or "").encode("ascii", "ignore").decode().lower().replace(".", "")
+    return re.sub(r"[^a-z0-9]+", " ", value).strip()
+
+
+def place_key(company, city):
+    """Company + city of a place, without the legal form at the end (S.L., S.L.U., S.A.)."""
+    name = re.sub(r"(\s+(s\s?l\s?u|s\s?l\s?l|s\s?l|s\s?a\s?u|s\s?a))+$", "", _plain(company))
+    return name, _plain(city)
+
+
+def tax_id(value):
+    value = re.sub(r"[^A-Z0-9]", "", (value or "").upper())
+    return value[2:] if value.startswith("ES") and len(value) > 9 else value
+
+
+def refuse_duplicate_location(db, values, saved):
+    """A new place, or an edit that makes it another saved place (same company + city, or the same NIF). Places that
+    are already duplicates keep saving: only a clash this save creates is refused."""
+    key, nif = place_key(values["company"], values["city"]), tax_id(values["nif"])
+    new_key = not saved or key != place_key(saved["company"], saved["city"])
+    new_nif = nif and (not saved or nif != tax_id(saved.get("nif")))
+    if not new_key and not new_nif:
+        return
+    for row in db.execute("SELECT id, company, city, nif FROM locations WHERE id!=?", (saved.get("id") or 0,)):
+        if new_key and place_key(row["company"], row["city"]) == key:
+            raise ValueError(f"{row['company']} ({row['city']}) is already saved. Use that place, or make the name "
+                             "different (e.g. add the site or street).")
+        if new_nif and tax_id(row["nif"]) == nif:
+            raise ValueError(f"NIF {values['nif']} is already on {row['company']} ({row['city']}). Use that company, "
+                             "or leave the NIF empty on another site of the same company.")
+
+
+def refuse_duplicate_driver(db, values, saved):
+    """Same DNI/NIE as another active driver (an existing duplicate keeps saving while its document stays the same)."""
+    document = tax_id(values["dni_nie"])
+    if not document or (saved and document == tax_id(saved.get("dni_nie"))):
+        return
+    for row in db.execute("SELECT name, dni_nie FROM drivers WHERE active=1 AND id!=?", (saved.get("id") or 0,)):
+        if tax_id(row["dni_nie"]) == document:
+            raise ValueError(f"DNI/NIE {values['dni_nie']} is already on driver {row['name']}. Edit that driver instead.")
+
+
+def open_orders_using(db, kind, record_id):
+    """Numbers of the planned and in-transit orders that use a driver, tractor or trailer: as the order's own, or at a
+    tractor change (next tractor and driver) or trailer swap (trailer picked up or left) of the order."""
+    column, stop = {"drivers": ("driver_id", "driver_id=?1"), "trucks": ("truck_id", "truck_id=?1"),
+                    "trailers": ("trailer_id", "pick_trailer_id=?1 OR drop_trailer_id=?1")}[kind]
+    return [r["number"] for r in db.execute(
+        f"SELECT number FROM orders WHERE status IN ('Planned','In transit') AND ({column}=?1 "
+        f"OR id IN (SELECT order_id FROM order_stops WHERE {stop})) ORDER BY pickup_at", (record_id,))]
+
+
+def another_place(new, old):
+    """Another town or country, or a company name that is not a spelling fix of the old one ("Ferimt" -> "Ferimet S.L."
+    is the same place; "Celsa" -> "Ferimet" is another one)."""
+    (name, city), (old_name, old_city) = place_key(new["company"], new["city"]), place_key(old["company"], old["city"])
+    return city != old_city or _plain(new["country"]) != _plain(old["country"]) or \
+        SequenceMatcher(None, name, old_name).ratio() < 0.6
+
+
+def location_uses(db, location_id):
+    """Open orders (any stop) and active tariffs (loading, unloading or a stop between) at a place."""
+    trips = [r["number"] for r in db.execute(
+        "SELECT number FROM orders WHERE status IN ('Planned','In transit') AND (loading_id=?1 OR unloading_id=?1 "
+        "OR id IN (SELECT order_id FROM order_stops WHERE location_id=?1)) ORDER BY pickup_at", (location_id,))]
+    tariffs = []
+    for row in db.execute("SELECT t.id, t.from_id, t.to_id, t.via, c.company FROM tariffs t "
+                          "LEFT JOIN locations c ON c.id=t.client_id WHERE t.active=1"):
+        via = [stop.get("location_id") for stop in json.loads(row["via"] or "[]")]
+        if location_id in (row["from_id"], row["to_id"], *via):
+            tariffs.append(f"{row['company'] or '?'} #{row['id']}")
+    return trips, tariffs
+
+
 def save_master(db, kind, data, notes=None):
     """`notes`: a list that gets the messages for the office (trailers parked or taken off, overlaps)."""
     notes = [] if notes is None else notes
@@ -212,6 +292,7 @@ def save_master(db, kind, data, notes=None):
                   "carrier": text(data, "carrier", False) or "MalcomTrans",
                   "weekend_away": 1 if data.get("weekend_away") else 0,
                   "active": 1 if data.get("active", True) else 0}
+        refuse_duplicate_driver(db, values, item(db, "drivers", data["id"]) if data.get("id") else {})
     elif kind == "trailers":
         values = {"plate":text(data,"plate",True,30).upper(),
                   "notes":text(data,"notes",False,2000), "active":1 if data.get("active",True) else 0}
@@ -243,6 +324,11 @@ def save_master(db, kind, data, notes=None):
         if lat not in (None, "") or lon not in (None, ""):
             values["lat"] = number(data, "lat", None, -90, 90)
             values["lon"] = number(data, "lon", None, -180, 180)
+        elif saved and all(values[key] == saved[key] for key in ("address", "postal_code", "city", "country")):
+            # Saved from a form without a map (quick add, client requests): the place did not move, keep its coordinates.
+            values["lat"], values["lon"] = saved["lat"], saved["lon"]
+            values["geo_label"] = values["geo_label"] or saved.get("geo_label") or ""
+        refuse_duplicate_location(db, values, saved)
     elif kind == "trucks":
         trailer = selected_trailer(db, data, create=True)
         driver = item(db, "drivers", data["driver_id"]) if data.get("driver_id") else None
@@ -285,10 +371,31 @@ def save_master(db, kind, data, notes=None):
         row = item(db, kind, data["id"])
         if row.get("archived_at"):
             raise ValueError("This item is archived. Restore it before editing.")
+        if kind in ("drivers", "trucks", "trailers") and row.get("active") and not values["active"]:
+            planned = open_orders_using(db, kind, row["id"])
+            if planned:
+                label = row.get("plate") or row.get("name")
+                raise ValueError(f"{label} still has planned orders: {', '.join(planned)}. "
+                                 "Complete, cancel or move them to another vehicle or driver first, then make it inactive.")
         if kind == "locations":
             booked = db.execute("SELECT 1 FROM orders WHERE loading_id=? OR unloading_id=? LIMIT 1", (row["id"],row["id"])).fetchone()
             if booked and any(values[key] != row[key] for key in ("company","city","postal_code","country","address")):
                 raise ValueError("This location is used by an order. Add a new location to preserve order history. Coordinates can still be updated.")
+            if any(values[key] != row[key] for key in ("company","city","postal_code","country","address")):
+                # A stop between loading and unloading, or a tariff: becoming another place would move those trips and
+                # prices with it. Spelling, address and postal code fixes of the same place are saved, with a warning.
+                stop = db.execute("SELECT 1 FROM order_stops WHERE location_id=? LIMIT 1", (row["id"],)).fetchone()
+                trips, tariffs = location_uses(db, row["id"])
+                other = another_place(values, row)
+                if other and (stop or tariffs):
+                    raise ValueError("This location is a stop of an order or on a tariff" +
+                                     (f" ({'; '.join(filter(None, [', '.join(trips), ', '.join(tariffs[:10])]))})"
+                                      if trips or tariffs else "") +
+                                     ": add the other place as a new location. Address and postal code can still be corrected.")
+                if trips or tariffs:
+                    notes.append(f"{values['company']} changed; it is used by " +
+                                 "; ".join(filter(None, [f"open orders {', '.join(trips)}" if trips else "",
+                                                         f"tariffs {', '.join(tariffs[:10])}" if tariffs else ""])) + ".")
         db.execute(f"UPDATE {kind} SET " + ",".join(f"{key}=?" for key in values) + " WHERE id=?", (*values.values(), row["id"]))
         if kind == "trucks" and row.get("trailer_id") and row["trailer_id"] != values["trailer_id"]:
             # The trailer taken off by hand stays where the tractor was last seen (its last confirmed stop).
@@ -344,12 +451,7 @@ def archive_master(db, kind, data):
     if reason not in ARCHIVE_REASONS:
         raise ValueError("Choose a reason from the list.")
     note = text(data, "note", reason == "Other", 500)
-    if kind == "trucks":
-        sql = "SELECT number FROM orders WHERE truck_id=? AND status IN ('Planned','In transit') ORDER BY pickup_at"
-    else:
-        sql = """SELECT number FROM orders WHERE status IN ('Planned','In transit') AND (trailer_id=?1
-                 OR id IN (SELECT order_id FROM order_stops WHERE pick_trailer_id=?1)) ORDER BY pickup_at"""
-    planned = [r["number"] for r in db.execute(sql, (row["id"],))]
+    planned = open_orders_using(db, kind, row["id"])
     if planned:
         raise ValueError(f"{row['plate']} still has planned orders: {', '.join(planned)}. "
                          "Complete, cancel or move them to another vehicle first.")

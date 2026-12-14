@@ -28,7 +28,7 @@ import oauth
 import routing
 from auth import Auth
 from clientlinks import client_by_token, client_history, client_photo, client_photo_zip, client_steps, client_link, client_requests, editable_request, request_form, client_routes, link_order, load_requests, match_request, order_cancelled, request_place, revoke_client_link, set_request_status, submit_request
-from common import item, text
+from common import Changed, item, text
 from names import apply_name_fixes, name_fixes
 from market import import_witruck, key_clients, usual_trucks
 from driverlinks import driver_deca, driver_link, driver_order, eta_reports, link_opens, mark_opened, report_delay, stop_changed
@@ -895,6 +895,8 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     return self.send_body(404,{"error":"Unknown action"})
             self.send_body(200,result)
+        except Changed as exc:  # another dispatcher saved the same order meanwhile
+            self.send_body(409,{"error":str(exc)})
         except (ValueError,KeyError,TypeError) as exc:
             self.send_body(400,{"error":str(exc)})
         except sqlite3.IntegrityError:

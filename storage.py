@@ -1,5 +1,6 @@
 """Database access: plain local SQLite, or a Turso embedded replica (local copy synced with the cloud)."""
 from contextlib import contextmanager
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -705,6 +706,29 @@ def initialize(target):
                 db.execute("UPDATE orders SET available_at=? WHERE id=?", (order["delivered_at"], order["id"]))
 
 
+# Written beside the order form (driver links, DeCA, billing, photos): a change there does not make an open form stale.
+VERSION_SKIP = {"driver_token", "deca_id", "deca_shipper_id", "deca_notes", "deca_created_at", "invoice_id",
+                "penalty_invoice_id", "bill_penalties", "direct_km", "docs", "undo_state"}
+
+
+def order_version(order, stops):
+    """A fingerprint of an order and its stops as loaded (raw rows, lower-case keys): the order form sends it back, and
+    the save is refused when someone else changed the order meanwhile. Every write changes it, whichever module made it."""
+    def clean(row):
+        return {key: value for key, value in row.items() if key not in VERSION_SKIP}
+    body = json.dumps([clean(order), [clean(stop) for stop in stops]], sort_keys=True, default=str)
+    return hashlib.sha1(body.encode()).hexdigest()[:16]
+
+
+def current_order_version(db, order_id):
+    order = db.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone()
+    if order is None:
+        return None
+    stops = [{key.lower(): stop[key] for key in stop.keys()}
+             for stop in db.execute("SELECT * FROM order_stops WHERE order_id=? ORDER BY seq", (order_id,))]
+    return order_version({key.lower(): order[key] for key in order.keys()}, stops)
+
+
 def rows(db, table):
     if table not in {"drivers", "trucks", "trailers", "locations", "orders", "itv_vehicles", "materials", "tariffs"}:
         raise ValueError("Unknown table")
@@ -716,6 +740,7 @@ def rows(db, table):
         for stop in db.execute("SELECT * FROM order_stops ORDER BY order_id, seq"):
             stops.setdefault(stop["order_id"], []).append({key.lower(): stop[key] for key in stop.keys()})
         for row in result:
+            row["version"] = order_version(row, stops.get(row["id"], []))
             for field in ("plan", "clock_input", "route_details"):
                 row[field] = json.loads(row[field])
             row["stops"] = stops.get(row["id"], [])

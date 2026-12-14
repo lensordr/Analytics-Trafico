@@ -1,5 +1,10 @@
 """Shared input helpers: text fields, ids and loading one record."""
 
+
+class Changed(ValueError):
+    """Someone else saved the record after this form loaded it (the server answers 409)."""
+
+
 def text(data, key, required=True, limit=200):
     value = str(data.get(key, "")).strip()
     if (required and not value) or len(value) > limit:
