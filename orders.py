@@ -763,11 +763,15 @@ def create_order(db, data):
         if any(parse_time(row["pickup_at"]) >= parse_time(existing["available_at"]) and uses_rules(row["plan"]) for row in later):
             raise ValueError("Later orders depend on this driver's clock. Cancel those orders before editing this one.")
         order_id = existing["id"]
+        if existing["driver_id"] != driver["id"]:
+            values["driver_token"] = None  # another driver: the old link stops working, the new driver gets a new one
     else:
         order_id = reserve_id(db, "orders")
-    # The next drivers' links survive an edit.
+    # The next drivers' links survive an edit, each only while that tractor change keeps its driver.
     tokens = {row["seq"]: row["driver_token"] for row in db.execute(
-        "SELECT seq, driver_token FROM order_stops WHERE order_id=? AND driver_token IS NOT NULL", (order_id,))} if data.get("id") else {}
+        "SELECT seq, driver_id, driver_token FROM order_stops WHERE order_id=? AND driver_token IS NOT NULL", (order_id,))
+        if row["seq"] <= len(stops) and stops[row["seq"] - 1]["kind"] == "Tractor change"
+        and (stops[row["seq"] - 1].get("driver") or {}).get("id") == row["driver_id"]} if data.get("id") else {}
     # Writes only from here on.
     for plate, trailer_new_id in new_trailers.items():
         db.execute("INSERT INTO trailers (id, plate) VALUES (?, ?)", (trailer_new_id, plate))

@@ -2294,6 +2294,140 @@ class DispatchTests(unittest.TestCase):
             server.server_close()
             thread.join()
 
+    def relay_order(self, db, **extra):
+        """A→B with a tractor change at a base; the second tractor (and its driver) takes the trailer there."""
+        base = self.add_location(db, "Base", 41.65, -0.88)
+        second_driver = app.save_master(db, "drivers", {"name": "Second Driver", "carrier": "Malcom Trans"})
+        second = app.save_master(db, "trucks", {"plate": "RELAY-2", "trailer": "", "driver_id": second_driver, "operation": "International"})
+        payload = lambda **more: self.manual_payload(trailer_id=self.trailer, via=[{"kind": "Tractor change", "location_id": base,
+            "handling_hours": 0.5, "arrive_at": extra.get("pickup_at", "2030-01-07")[:10] + "T14:00", "truck_id": second, **more}],
+            **extra)
+        return app.create_order(db, payload()), payload, second, second_driver
+
+    def test_deca_tractor_change_is_not_an_unloading_and_lists_every_tractor(self):
+        import deca
+        with connect(self.database) as db:
+            iron = app.save_material(db, {"code": "21", "name": "XATARRA"})
+            db.execute("UPDATE locations SET nif='B17327610' WHERE id=?", (self.a,))
+            app.save_master(db, "drivers", {"id": self.driver, "name": "Test Driver", "carrier": "Test Carrier", "dni_nie": "X1234567L"})
+            deca.save_settings(db, {"carrier_name": "Carrier Test SL", "carrier_nif": "B00000000"})
+            order_id, _, _, _ = self.relay_order(db, material_id=iron, loading_weight_kg="25560")
+            first = deca.prepare(db, {"order_id": order_id, "shipper_id": self.a})
+            doc = deca.document(db, order_id)
+            again = deca.prepare(db, {"order_id": order_id, "shipper_id": self.a})
+            name, body = deca.pdf(db, order_id)
+        rows = dict(doc["rows"])
+        # Loading, then the real unloading with the whole weight (the tractor change is no "Descarga").
+        self.assertEqual([label for label, _ in doc["rows"] if label[0].isdigit()], ["1. Carga", "2. Descarga"])
+        self.assertTrue(rows["2. Descarga"].endswith("— XATARRA, 25.560 kg"))
+        self.assertEqual(rows["Matrícula tractora"], "TEST-001 → RELAY-2")
+        self.assertEqual(rows["Conductor"], "Test Driver (NIF X1234567L) → Second Driver")
+        self.assertEqual(first["id"], again["id"])  # the identifier (and its QR link) does not change
+        self.assertIn(b"/Count 1", body)  # still one page
+        self.assertIn(b"(TEST-001 -> RELAY-2) Tj", body)
+
+    def test_driver_page_deca_cargador_is_the_order_client(self):
+        import deca
+        from driverlinks import driver_deca, driver_order
+        with connect(self.database) as db:
+            client = app.save_master(db, "locations", {"company": "Client SL", "city": "Barcelona", "postal_code": "08001",
+                                                       "country": "Spain", "nif": "B11111111"})
+            deca.save_settings(db, {"carrier_name": "Carrier Test SL", "carrier_nif": "B00000000"})
+            order_id = app.create_order(db, self.manual_payload())
+            db.execute("UPDATE orders SET client_id=? WHERE id=?", (client, order_id))  # the loading place has no NIF
+            app.set_stop_status(db, {"order_id": order_id, "seq": 1})
+            token = app.driver_link(db, {"order_id": order_id})["token"]
+            order, stops, _ = driver_order(db, token)
+            ready, _ = driver_deca(db, order, stops, {"seq": "1", "material": "Chatarra", "weight_kg": "20000"})
+            saved = app.item(db, "orders", order_id)
+        self.assertEqual((ready, saved["deca_shipper_id"]), (saved["deca_id"], client))
+
+    def test_driver_page_dni_is_saved_only_when_the_driver_has_none(self):
+        import driver
+        from driverlinks import driver_deca, driver_order
+        with connect(self.database) as db:
+            order_id = app.create_order(db, self.manual_payload())
+            app.set_stop_status(db, {"order_id": order_id, "seq": 1})
+            token = app.driver_link(db, {"order_id": order_id})["token"]
+            order, stops, _ = driver_order(db, token)
+            typed = lambda dni: driver_deca(db, order, stops, {"seq": "1", "dni": dni})[1]
+            self.assertFalse(typed("x 1234567 l"))  # none yet: saved
+            self.assertFalse(typed("X1234567L"))  # the same one again
+            self.assertTrue(typed("Y7654321Z"))  # another one: kept as the office has it, the page says so
+            self.assertEqual(app.item(db, "drivers", self.driver)["dni_nie"], "X1234567L")
+        for lang in driver.TEXT:
+            self.assertTrue(driver.TEXT[lang]["dni_kept"] and driver.TEXT[lang]["changed"])
+
+    def test_another_driver_gets_a_new_link_and_the_old_one_stops(self):
+        from driverlinks import driver_order
+        with connect(self.database) as db:
+            other = app.save_master(db, "drivers", {"name": "Other Driver", "carrier": "Test Carrier"})
+            order_id = app.create_order(db, self.manual_payload())
+            old = app.driver_link(db, {"order_id": order_id})["token"]
+            app.create_order(db, self.manual_payload(id=order_id))  # same driver: same link
+            self.assertEqual(app.driver_link(db, {"order_id": order_id})["token"], old)
+            app.create_order(db, self.manual_payload(id=order_id, driver_id=other))  # order edit: another driver
+            self.assertIsNone(driver_order(db, old)[0])
+            new = app.driver_link(db, {"order_id": order_id})["token"]
+            self.assertNotEqual(new, old)
+            # The tractor's driver changes in Tractors: its planned orders follow, with a new link.
+            truck = app.item(db, "trucks", self.truck)
+            app.save_master(db, "trucks", {**truck, "driver_id": self.driver})
+            self.assertEqual(app.item(db, "orders", order_id)["driver_id"], self.driver)
+            self.assertIsNone(driver_order(db, new)[0])
+            # A tractor change keeps its driver's link only while that driver stays.
+            relay, payload, second, second_driver = self.relay_order(db, pickup_at="2030-02-07T08:00",
+                                                                     unloading_arrive_at="2030-02-08T15:00")
+            relay_link = app.driver_link(db, {"order_id": relay, "seq": 2})["token"]
+            app.create_order(db, {**payload(), "id": relay})
+            self.assertEqual(app.order_stop_rows(db, relay)[1]["driver_token"], relay_link)
+            app.create_order(db, {**payload(driver_id=other), "id": relay})
+            self.assertIsNone(app.order_stop_rows(db, relay)[1]["driver_token"])
+            self.assertIsNone(driver_order(db, relay_link)[0])
+
+    def test_driver_page_refuses_a_stop_changed_by_the_office(self):
+        from auth import Auth
+        import http.client
+        with connect(self.database) as db:
+            order_id = app.create_order(db, self.manual_payload())
+            token = app.driver_link(db, {"order_id": order_id})["token"]
+            c = self.add_location(db, "Zaragoza", 41.65, -0.88)
+        server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        server.database = self.database
+        server.auth = Auth("dispatcher-password", "secret")
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        def call(method, path, body=None):
+            connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+            connection.request(method, path, body=body, headers={"Host": f"127.0.0.1:{server.server_port}",
+                                                                 "Content-Type": "application/x-www-form-urlencoded"})
+            response = connection.getresponse()
+            data = response.read().decode(errors="replace")
+            connection.close()
+            return response.status, data
+        old = f"{self.a}-Loading".replace(" ", "+")
+        changed = "Cursa a fost schimbată de birou"
+        try:
+            self.assertIn(f'name="k" value="{self.a}-Loading"', call("GET", f"/s/{token}?c=1&k={old}")[1])
+            with connect(self.database) as db:
+                app.create_order(db, self.manual_payload(id=order_id, loading_id=c))  # the office changes the loading place
+            status, page = call("GET", f"/s/{token}?c=1&k={old}")  # the button of the old page
+            self.assertIn(changed, page)
+            self.assertNotIn("DA, CONFIRM", page)
+            for body in (f"seq=1&k={old}&l=ro", f"action=eta&seq=1&k={old}&delay=2&l=ro", f"action=docs&seq=1&k={old}&mode=later&l=ro"):
+                self.assertIn(changed, call("POST", f"/s/{token}", body.encode())[1])
+            self.assertEqual(call("POST", f"/s/{token}/photo", json.dumps({"seq": 1, "key": f"{self.a}-Loading", "image": ""}).encode())[0], 409)
+            with connect(self.database) as db:
+                self.assertEqual([s["status"] for s in app.order_stop_rows(db, order_id)], ["Planned", "Planned"])
+                self.assertEqual(db.execute("SELECT count(*) FROM eta_reports").fetchone()[0], 0)
+            self.assertEqual(call("POST", f"/s/{token}", f"seq=1&k={c}-Loading&l=ro".encode())[0], 303)  # the page opened again
+            with connect(self.database) as db:
+                self.assertEqual(app.order_stop_rows(db, order_id)[0]["status"], "Done")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
 
 if __name__=="__main__":
     unittest.main()

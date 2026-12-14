@@ -5,6 +5,7 @@ import re
 import secrets
 
 import deca
+import driver
 from common import item
 from orders import order_stop_rows, tractor_segments, update_stop_eta
 from planner import UTC, WORK_KINDS, ZONE, parse_time, stamp, working_start
@@ -41,7 +42,8 @@ def driver_deca(db, order, stops, form):
     """Material (free text), weight and the driver's DNI/NIE sent from the driver page after a loading.
 
     Everything is optional. Returns the DeCA identifier when the document could be generated, else None
-    (e.g. the shipper has no NIF yet: the office completes it)."""
+    (e.g. the shipper has no NIF yet: the office completes it), and whether a typed DNI/NIE was not saved because the
+    driver already has another one (only the office changes it)."""
     try:
         seq = int(form.get("seq", ""))
     except ValueError:
@@ -65,14 +67,19 @@ def driver_deca(db, order, stops, form):
     if weight:
         db.execute("UPDATE order_stops SET weight_kg=? WHERE order_id=? AND seq=?", (weight, order["id"], seq))
     dni = re.sub(r"\s", "", form.get("dni", "")).upper()[:30]
-    if dni:
+    saved = db.execute("SELECT dni_nie FROM drivers WHERE id=?", (order["driver_id"],)).fetchone() if dni else None
+    saved = re.sub(r"\s", "", (saved["dni_nie"] or "") if saved else "").upper()
+    dni_kept = bool(dni and saved and saved != dni)  # the office changes a saved DNI/NIE (Drivers), not the driver page
+    if dni and not saved:
         db.execute("UPDATE drivers SET dni_nie=? WHERE id=?", (dni, order["driver_id"]))
     try:
-        result = deca.prepare(db, {"order_id": order["id"], "shipper_id": order["deca_shipper_id"] or order["loading_id"],
+        # The cargador is the order's client, as from the office (deca.prepare / deca.document).
+        result = deca.prepare(db, {"order_id": order["id"],
+                                   "shipper_id": order["deca_shipper_id"] or order["client_id"] or order["loading_id"],
                                    "notes": order["deca_notes"] or ""})
     except ValueError:
-        return None  # something only the office can add (shipper NIF, company details, another loading)
-    return result["id"]
+        return None, dni_kept  # something only the office can add (shipper NIF, company details, another loading)
+    return result["id"], dni_kept
 
 
 def driver_order(db, token):
@@ -105,6 +112,15 @@ def driver_order(db, token):
                      part_first=first, part_last=last)
     places = {stop["location_id"]: item(db, "locations", stop["location_id"]) for stop in stops}
     return order, stops, places
+
+
+def stop_changed(stops, seq, key):
+    """The driver page's form was made for another stop than the one now at `seq` (the office edited the trip since):
+    nothing is done. A form without the stop's key (a page opened before keys existed) is not checked."""
+    if not key:
+        return False
+    stop = next((s for s in stops if str(s["seq"]) == str(seq)), None)
+    return stop is None or driver.stop_key(stop) != key
 
 
 OPEN_RECORD_MINUTES = 10  # repeated views within this time are not written again

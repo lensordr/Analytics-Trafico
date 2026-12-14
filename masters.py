@@ -314,7 +314,8 @@ def save_master(db, kind, data, notes=None):
             driver = item(db, "drivers", values["driver_id"])
             moved = [r["id"] for r in db.execute("SELECT id FROM orders WHERE truck_id=? AND status='Planned' AND driver_id IS NOT ?",
                                                  (row["id"], driver["id"]))]
-            db.execute("UPDATE orders SET driver_id=?, driver_name=?, carrier=? WHERE truck_id=? AND status='Planned' "
+            # driver_token=NULL: the old driver's link stops working; the new driver gets a new one with the next message.
+            db.execute("UPDATE orders SET driver_id=?, driver_name=?, carrier=?, driver_token=NULL WHERE truck_id=? AND status='Planned' "
                        "AND driver_id IS NOT ?", (driver["id"], driver["name"], driver["carrier"], row["id"], driver["id"]))
             db.execute("UPDATE order_stops SET driver_id=?, driver_token=NULL WHERE kind='Tractor change' AND truck_id=? "
                        "AND picked_up_at IS NULL AND driver_id IS NOT ? AND order_id IN "

@@ -40,6 +40,8 @@ TEXT = {
         "d4": "~4 ore",
         "tomorrow": "🌙 Ajung mâine dimineață",
         "eta_saved": "Mulțumim! Biroul a fost anunțat. Noua oră estimată: ",
+        "changed": "Cursa a fost schimbată de birou: deschide din nou linkul.",
+        "dni_kept": "Biroul are alt DNI/NIE salvat pentru tine: nu s-a schimbat. Dacă e greșit, sună la birou.",
     },
     "es": {
         "doc_Loading": "📄 Foto del documento de carga", "doc_Unloading": "📄 Foto del documento de descarga", "doc_help": "CMR / albarán firmado. Haz la foto recta y que se lea todo. Si hay 2 documentos, haz 2 fotos.", "photo_take": "📷 HACER FOTO", "more": "＋ OTRA FOTO", "sent_n": "Fotos enviadas", "docs_done": "✅ LISTO, TODO ENVIADO", "docs_later": "Ahora no tengo el documento · lo envío más tarde", "uploading": "Enviando…", "upload_error": "No se ha enviado. Revisa la cobertura y prueba otra vez.", "docs": "Documentos", "docs_missing": "⚠ Falta la foto del documento", "add_photo": "📷 Añadir foto", "photos_word": "fotos", "docs_first": "Primero envía la foto del documento, luego verás el siguiente paso.",
@@ -70,6 +72,8 @@ TEXT = {
         "d4": "~4 horas",
         "tomorrow": "🌙 Llego mañana por la mañana",
         "eta_saved": "¡Gracias! La oficina ya lo sabe. Nueva hora estimada: ",
+        "changed": "La oficina ha cambiado este viaje: abre el enlace de nuevo.",
+        "dni_kept": "La oficina tiene otro DNI/NIE guardado para ti: no se ha cambiado. Si está mal, llama a la oficina.",
     },
     "ru": {
         "doc_Loading": "📄 Фото документа погрузки", "doc_Unloading": "📄 Фото документа выгрузки", "doc_help": "CMR / albarán с подписью. Фото ровно, чтобы всё читалось. Если 2 документа — сделай 2 фото.", "photo_take": "📷 СДЕЛАТЬ ФОТО", "more": "＋ ЕЩЁ ФОТО", "sent_n": "Отправлено фото", "docs_done": "✅ ГОТОВО, ВСЁ ОТПРАВИЛ", "docs_later": "Сейчас нет документа · отправлю позже", "uploading": "Отправка…", "upload_error": "Не отправилось. Проверь связь и попробуй снова.", "docs": "Документы", "docs_missing": "⚠ Нет фото документа", "add_photo": "📷 Добавить фото", "photos_word": "фото", "docs_first": "Сначала отправь фото документа, потом увидишь следующий шаг.",
@@ -100,6 +104,8 @@ TEXT = {
         "d4": "~4 часа",
         "tomorrow": "🌙 Приеду завтра утром",
         "eta_saved": "Спасибо! Офис предупреждён. Новое ожидаемое время: ",
+        "changed": "Офис изменил этот рейс: открой ссылку заново.",
+        "dni_kept": "В офисе сохранён другой твой DNI/NIE: он не изменён. Если он неверный, позвони в офис.",
     },
     "uk": {
         "doc_Loading": "📄 Фото документа завантаження", "doc_Unloading": "📄 Фото документа розвантаження", "doc_help": "CMR / albarán з підписом. Фото рівно, щоб усе читалося. Якщо 2 документи — зроби 2 фото.", "photo_take": "📷 ЗРОБИТИ ФОТО", "more": "＋ ЩЕ ФОТО", "sent_n": "Надіслано фото", "docs_done": "✅ ГОТОВО, ВСЕ НАДІСЛАВ", "docs_later": "Зараз немає документа · надішлю пізніше", "uploading": "Надсилання…", "upload_error": "Не надіслалося. Перевір зв'язок і спробуй ще.", "docs": "Документи", "docs_missing": "⚠ Немає фото документа", "add_photo": "📷 Додати фото", "photos_word": "фото", "docs_first": "Спочатку надішли фото документа, потім побачиш наступний крок.",
@@ -130,6 +136,8 @@ TEXT = {
         "d4": "~4 години",
         "tomorrow": "🌙 Приїду завтра вранці",
         "eta_saved": "Дякуємо! Офіс попереджено. Новий очікуваний час: ",
+        "changed": "Офіс змінив цей рейс: відкрий посилання знову.",
+        "dni_kept": "В офісі збережено інший твій DNI/NIE: його не змінено. Якщо він неправильний, зателефонуй в офіс.",
     },
 }
 DAYS = {"ro": ["lun", "mar", "mie", "joi", "vin", "sâm", "dum"], "es": ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"],
@@ -189,6 +197,12 @@ def _kg(value):
     return f"{value:,.0f} kg".replace(",", ".")
 
 
+def stop_key(stop):
+    """What the driver's page saw at a stop (place and kind): sent with its forms, so an office edit made since then
+    (stops added, removed or moved) is refused instead of confirming another stop."""
+    return f'{stop["location_id"]}-{stop["kind"]}'
+
+
 def page(body, lang, title):
     return f"""<!doctype html>
 <html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -231,12 +245,14 @@ def _reference(stop, order, t):
 def docs_section(base, stop, place, lang, sent):
     """The document photo step after a loading or unloading: take one or more photos, then "done" (or "later")."""
     t = TEXT[lang]
-    hidden = f'<input type="hidden" name="action" value="docs"><input type="hidden" name="seq" value="{stop["seq"]}"><input type="hidden" name="l" value="{lang}">'
+    hidden = (f'<input type="hidden" name="action" value="docs"><input type="hidden" name="seq" value="{stop["seq"]}">'
+              f'<input type="hidden" name="k" value="{stop_key(stop)}"><input type="hidden" name="l" value="{lang}">')
     return (f'<section class="next docs" id="docs"><div class="next-label">{t[stop["kind"]]} · {escape(place["company"])}</div>'
             f'<h2>{t["doc_" + stop["kind"]]}</h2><p class="docs-help">{t["doc_help"]}</p>'
             + (f'<div class="docs-sent">✓ {t["sent_n"]}: <b>{sent}</b></div>' if sent else "")
             + f'<label class="action photo{" more" if sent else ""}"><input type="file" accept="image/*" multiple hidden data-photo '
-              f'data-url="{base}/photo" data-seq="{stop["seq"]}" data-busy="{escape(t["uploading"])}" data-fail="{escape(t["upload_error"])}">'
+              f'data-url="{base}/photo" data-seq="{stop["seq"]}" data-key="{stop_key(stop)}" data-busy="{escape(t["uploading"])}" '
+              f'data-fail="{escape(t["upload_error"])}" data-changed="{escape(t["changed"])}">'
               f'{t["more"] if sent else t["photo_take"]}</label><p class="docs-status" role="status"></p>'
             + (f'<form method="post" action="{base}">{hidden}<input type="hidden" name="mode" value="sent">'
                f'<button class="action yes" type="submit">{t["docs_done"]}</button></form>' if sent else "")
@@ -281,16 +297,18 @@ def render(token, order, stops, places, lang, confirm_seq=None, message="", erro
         action = t["do_pickup"] if _pickup(next_stop, order) else t["do_" + next_stop["kind"]]
         if confirm_seq == next_stop["seq"]:
             control = (f'<form method="post" action="{base}"><input type="hidden" name="seq" value="{next_stop["seq"]}">'
+                       f'<input type="hidden" name="k" value="{stop_key(next_stop)}">'
                        f'<input type="hidden" name="l" value="{lang}"><p class="sure">{t["sure"]} {action[2:]}</p>'
                        f'<button class="action yes" type="submit">{t["yes"]}</button></form>'
                        f'<a class="back" href="{base}?l={lang}">{t["back"]}</a>')
         else:
-            control = f'<a class="action" href="{base}?l={lang}&c={next_stop["seq"]}">{action}</a>'
+            control = f'<a class="action" href="{base}?l={lang}&c={next_stop["seq"]}&k={quote(stop_key(next_stop))}">{action}</a>'
         # Running late: the driver says by how much; the planning and the office are updated at once.
         late = "" if confirm_seq == next_stop["seq"] else (
             f'<details class="late"><summary>{t["late"]}</summary><p>{t["late_help"]}</p>'
             f'<form method="post" action="{base}"><input type="hidden" name="action" value="eta">'
-            f'<input type="hidden" name="seq" value="{next_stop["seq"]}"><input type="hidden" name="l" value="{lang}">'
+            f'<input type="hidden" name="seq" value="{next_stop["seq"]}"><input type="hidden" name="k" value="{stop_key(next_stop)}">'
+            f'<input type="hidden" name="l" value="{lang}">'
             + "".join(f'<button class="late-option" type="submit" name="delay" value="{key}">{t[label]}</button>'
                       for key, label in (("1", "d1"), ("2", "d2"), ("4", "d4"), ("tomorrow", "tomorrow")))
             + '</form></details>')

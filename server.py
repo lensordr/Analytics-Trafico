@@ -31,7 +31,7 @@ from clientlinks import client_by_token, client_history, client_photo, client_ph
 from common import item, text
 from names import apply_name_fixes, name_fixes
 from market import import_witruck, key_clients, usual_trucks
-from driverlinks import driver_deca, driver_link, driver_order, eta_reports, link_opens, mark_opened, report_delay
+from driverlinks import driver_deca, driver_link, driver_order, eta_reports, link_opens, mark_opened, report_delay, stop_changed
 from itv import delete_itv, import_itv, save_itv
 from carriers import carrier_rows, delete_carrier, save_carrier
 import workshop
@@ -197,6 +197,10 @@ class Handler(BaseHTTPRequestHandler):
             upcoming = next((s for s in stops if s["status"] != "Done"), None)
             message = driver.TEXT[lang]["eta_saved"] + (driver._when(upcoming["planned_at"], lang) if upcoming else "")
         confirm = int(query["c"]) if query.get("c", "").isdigit() else None
+        if confirm and stop_changed(stops, confirm, query.get("k")):
+            confirm, error = None, error or driver.TEXT[lang]["changed"]  # the office changed the trip since the page was opened
+        if query.get("dn") == "1" and not error:
+            error = driver.TEXT[lang]["dni_kept"]
         deca_seq = int(query["deca"]) if query.get("deca", "").isdigit() else None
         if query.get("dc") == "1" and not message:
             message = driver.TEXT[lang]["deca_ready"]
@@ -223,6 +227,8 @@ class Handler(BaseHTTPRequestHandler):
             order, stops, _ = driver_order(db, token)
             if order is None or order["status"] == "Cancelled":
                 return self.send_body(404, {"error": "link"})
+            if stop_changed(stops, data.get("seq"), data.get("key")):
+                return self.send_body(409, {"error": "changed"})
             try:
                 sent = photos.save_photo(db, order, stops, data.get("seq"), data.get("image"))
             except ValueError as error:
@@ -237,6 +243,9 @@ class Handler(BaseHTTPRequestHandler):
             order, stops, _ = driver_order(db, token)
             if order is None:
                 return self.send_body(404, driver.missing_page(lang), "text/html; charset=utf-8")
+            if stop_changed(stops, form.get("seq"), form.get("k")):
+                # The page was made before an office edit: its stop is not this one any more.
+                return self.driver_get(token, error=driver.TEXT[lang]["changed"], lang=lang)
             if form.get("action") == "docs":
                 try:
                     stop = photos.finish(db, order, stops, form.get("seq"), form.get("mode"))
@@ -246,11 +255,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.redirect(f"/s/{token}?l={lang}" + (f"&deca={stop['seq']}" if stop["kind"] == "Loading" and form.get("mode") == "sent" else ""))
             if form.get("action") == "deca":
                 try:
-                    ready = driver_deca(db, order, stops, form)
+                    ready, dni_kept = driver_deca(db, order, stops, form)
                 except ValueError as error:
                     text = driver.TEXT[lang]["bad_weight"] if str(error) == "weight" else str(error)
                     return self.driver_get(token, error=text, lang=lang)
-                return self.redirect(f"/s/{token}?l={lang}&dc={1 if ready else 0}")
+                return self.redirect(f"/s/{token}?l={lang}&dc={1 if ready else 0}" + ("&dn=1" if dni_kept else ""))
             next_stop = next((s for s in stops if s["status"] != "Done"), None)
             if form.get("action") == "eta":
                 if order["status"] == "Cancelled" or next_stop is None or str(next_stop["seq"]) != form.get("seq"):

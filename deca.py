@@ -120,8 +120,8 @@ def document(db, order_id, shipper_id=None, notes=None):
         missing.append(f"Add the NIF of {shipper['company']} in Saved locations.")
     lines, loaded, carried = [], [], 0.0
     for stop in stops:
-        if stop["kind"] == "Trailer swap":
-            continue
+        if stop["kind"] in ("Trailer swap", "Tractor change"):
+            continue  # not an unloading: the goods stay on the trailer
         place = places[stop["location_id"]]
         if stop["kind"] == "Loading":
             name = _material_name(db, stop)
@@ -140,6 +140,16 @@ def document(db, order_id, shipper_id=None, notes=None):
             lines.append(("Descarga", f"{_place(place)} — {names}, {_kg(unloaded)} kg" if unloaded else f"{_place(place)} — {names}"))
     if missing:
         raise ValueError(" ".join(dict.fromkeys(missing)))
+    # Every tractor (and its driver) of the order: the first one, then the one taking the trailer at each tractor change.
+    plates, drivers = [order["plate"]], [driver]
+    for stop in stops:
+        if stop["kind"] == "Tractor change":
+            truck = _row(db, "SELECT plate FROM trucks WHERE id=?", stop["truck_id"]) if stop.get("truck_id") else None
+            relay = _row(db, "SELECT * FROM drivers WHERE id=?", stop["driver_id"]) if stop.get("driver_id") else None
+            if truck and truck["plate"] not in plates:
+                plates.append(truck["plate"])
+            if relay and relay["id"] not in [d.get("id") for d in drivers]:
+                drivers.append(relay)
     trailers = [order["trailer"]] if order["trailer"] else []
     trailers += [stop["pick_trailer"] for stop in stops if stop["kind"] == "Trailer swap" and stop["pick_trailer"]]
     created = parse_time(order["deca_created_at"]) if order["deca_created_at"] else datetime.now(UTC)
@@ -153,10 +163,10 @@ def document(db, order_id, shipper_id=None, notes=None):
             ("Cargador", f"{shipper['company']} (NIF {shipper['nif']})"),
             ("Domicilio cargador", _domicile(shipper)),
             ("Transportista Efectivo", f"{company['carrier_name']} (NIF {company['carrier_nif']})"),
-            ("Conductor", f"{driver['name']} (NIF {driver['dni_nie']})" if driver.get("dni_nie") else driver["name"]),
+            ("Conductor", " → ".join(f"{d['name']} (NIF {d['dni_nie']})" if d.get("dni_nie") else d["name"] for d in drivers)),
             ("Fecha de realización", parse_time(order["pickup_at"]).astimezone(ZONE).strftime("%d/%m/%Y")),
             *[(f"{number}. {kind}", value) for number, (kind, value) in enumerate(lines, start=1)],
-            ("Matrícula tractora", order["plate"]),
+            ("Matrícula tractora", " → ".join(plates)),
             ("Remolque", " → ".join(trailers) or "—"),
         ],
         "notes": (order["deca_notes"] if notes is None else notes) or "—",
