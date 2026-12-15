@@ -44,6 +44,40 @@ def target(folder, photo):
     return path
 
 
+def expense_target(folder, file):
+    """Facturi de plata / 2026-12 Decembrie / 2026-12-05 Supplier · number.pdf (the month of the invoice date)."""
+    day = datetime.fromisoformat(file["issue_date"][:10])
+    month = folder / "Facturi de plata" / f"{day:%Y-%m} {MONTHS[day.month - 1]}"
+    name = f'{day:%Y-%m-%d} {safe(file["supplier"])}' + (f' · {safe(file["number"], 40)}' if file["number"] else "")
+    path, extra = month / f'{name}.{file["kind"]}', 2
+    while path.exists():
+        path, extra = month / f'{name} ({extra}).{file["kind"]}', extra + 1
+    return path
+
+
+def sync_expenses(database, folder, log=print):
+    """Copy the files of the invoices to pay (Billing > Payments), each once. They also stay online."""
+    folder = Path(folder)
+    with connect(database) as db:
+        waiting = [dict(row) for row in db.execute(
+            "SELECT f.id, f.kind, e.supplier, e.number, e.issue_date FROM expense_files f JOIN expenses e ON e.id=f.expense_id "
+            "WHERE f.downloaded_at IS NULL ORDER BY f.id")]
+    copied = 0
+    for file in waiting:
+        with connect(database) as db:
+            row = db.execute("SELECT data FROM expense_files WHERE id=?", (file["id"],)).fetchone()
+        if not row:
+            continue
+        path = expense_target(folder, file)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(bytes(row["data"]))
+        with connect(database) as db:
+            db.execute("UPDATE expense_files SET downloaded_at=? WHERE id=?", (stamp(datetime.now(UTC)), file["id"]))
+        copied += 1
+        log(f"copied {path.relative_to(folder)}")
+    return copied
+
+
 def sync(database, folder, log=print):
     folder = Path(folder)
     with connect(database, fresh=True) as db:
@@ -97,6 +131,7 @@ def main():
                 raise SystemExit("Turso is not configured in .env")
             database = TursoReplica(ROOT / "data" / "photos-replica.db", *settings)
         copied, emptied = sync(database, folder, log)
+        copied += sync_expenses(database, folder, log)
         if copied or emptied:
             log(f"done: {copied} copied, {emptied} emptied online")
     except Exception as error:  # the scheduled run has no window: the reason goes to the log

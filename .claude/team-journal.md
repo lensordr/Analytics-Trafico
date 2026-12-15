@@ -2,7 +2,7 @@
 
 Kept by the manager. Newest first. Each entry: date · team(s) · task · result · open items.
 
-## 2026-12-09 · manager · Penalizaciones invoiced apart (not committed yet)
+## 2026-12-09 · manager · Penalizaciones invoiced apart (committed and pushed, user OK)
 - User choices: separate invoice; price per penalización on the client (locations.penalty_eur, set in Billing ›
   Penalizaciones, Ferimet S.L. = 138.72); count read from notes ("4 penalizaciones", several add up, word alone = 1),
   correctable (orders.bill_penalties; empty = notes again). orders.penalty_invoice_id links the invoice; cancel frees them.
@@ -46,7 +46,7 @@ Kept by the manager. Newest first. Each entry: date · team(s) · task · result
 - billing.js "＋ Manual invoice" button by the tabs, form with lines (+ Add line copies day/tractor/trailer/basis), totals.
 - test_billing_guards +1; 107 tests OK. Checked on a live copy (V-618-2026, Jasaro, 1,520 € base).
 
-## 2026-12-04 · manager · Edit data on trips under way / delivered + tariff clients in Billing (not committed yet)
+## 2026-12-04 · manager · Edit data on trips under way / delivered + tariff clients in Billing (committed and pushed, user OK)
 - orders.edit_order_data + /api/order-data: client, price (basis, rate, agreed total), references, notes of an In transit /
   Completed order not on an invoice; stops, times, vehicles, confirmations untouched. Chosen client without a price: its
   newest active tariff of the route (route_matches) is linked and gives the price when > 0.
@@ -244,3 +244,13 @@ Kept by the manager. Newest first. Each entry: date · team(s) · task · result
 
 ## 2026-12-15 · Observations on the trip card, also after the invoice (committed and pushed, user OK)
 - Manager: new orders.observations / _at / _by (internal, separate from dispatch notes so nothing reaches the DeCA, WhatsApp or penalizaciones); box on the order card for every status, POST /api/order-observations, stale card → 409, not printed. Invoice, pay and order version untouched. 166 tests OK; saved on invoiced 16084 in a live copy.
+
+## 2026-12-15 · Billing > To collect (committed and pushed, user OK)
+- Manager: new tab with the money to collect per invoice: Pending → Expired (red) by itself after the payment date, Charged by hand, any status can be changed. Payment date = agreed later (invoices.collect_due) > printed due_date > 30 days after the invoice date (marked as estimated). New columns pay_status, collect_due, charged_on, pay_by: the invoice and its PDF never change. Invoices still to collect are always listed (beyond the last 500). 167 tests OK; live copy: 48 invoices, 184,868.80 €.
+
+## 2026-12-15 · Facturas rectificativas (committed and pushed, user OK)
+- Manager: Billing > Done > "± Rectify": a rectificativa por diferencias (− or +) of a chosen invoice, series R + issuer's (RV-1-2026), reason and original number/date printed, same client/IVA/IRPF as the original, which never changes. Stored as invoices rows with rectifies_id, rectify_reason and a negative seq (the V numbering is untouched). Minus cannot exceed what is left; an invoice with rectificativas is deleted only after them. Counts in To collect (minus gets the original's payment date) and in Analytics (base of the trips). Driver pay does not change. 168 tests OK; form, lists and PDF checked on a live copy.
+
+## 2026-12-15 · Billing > Payments: To collect + To pay (gastos) (committed and pushed, user OK)
+- Manager: the To collect tab became Payments, with the sub-tabs To collect and To pay and the balance on top. To pay (expenses.py, static/js/expenses.js, tables expenses + expense_files): invoices received, typed by hand with PDF / photo (max 3 MB, 5 files, drop / choose / paste), supplier remembered (category, IVA %, days to pay), category, optional tractor, Pending → Expired by date, Paid with its day, duplicate warning (supplier + number). Files stay online; sync_photos.py also copies them to OneDrive "Facturi de plata/<month>". Not linked to Driver pay or Analytics. AI reading and email import left for later (user chose typed data).
+- 171 tests OK; add, files, duplicate, paid and remembered supplier checked in the browser on a live copy.

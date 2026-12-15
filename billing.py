@@ -10,7 +10,7 @@ client's tariff), so per-tonne prices follow the weight. Km, material, rate and 
 before the invoice is made. An invoice keeps a copy of everything printed on it, so later changes never alter
 it; cancelling an invoice deletes it, puts its trips back to Pending and frees its number for the next invoice.
 """
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import json
 import re
 from pathlib import Path
@@ -475,8 +475,22 @@ def billing_state(db, data=None):
         group["base"] = _money(sum(l["amount"] or 0 for l in group["lines"]))
         group["ready"] = bool(group["client_id"]) and not any(l["missing"] for l in group["lines"])
     invoices = [{key.lower(): row[key] for key in row.keys() if key.lower() not in ("lines", "issuer_data", "client_data")}
-                for row in db.execute("SELECT * FROM invoices ORDER BY issue_date DESC, id DESC LIMIT 500")]
+                for row in db.execute(
+                    # The last 500, and every older one still to collect.
+                    "SELECT * FROM invoices WHERE pay_status<>'Charged' OR id IN (SELECT id FROM invoices "
+                    "ORDER BY issue_date DESC, id DESC LIMIT 500) ORDER BY issue_date DESC, id DESC")]
     for invoice in invoices:
+        invoice.update(collection(invoice))
+        invoice["rectifies"], invoice["rectified_by"] = "", []
+    # Facturas rectificativas and the invoice each corrects, linked both ways.
+    shown = {invoice["id"]: invoice for invoice in invoices}
+    for row in db.execute("SELECT r.id, r.number, r.total, r.base, r.rectifies_id, o.number AS original FROM invoices r "
+                          "JOIN invoices o ON o.id=r.rectifies_id ORDER BY r.id"):
+        if row["id"] in shown:
+            shown[row["id"]]["rectifies"] = row["original"]
+        if row["rectifies_id"] in shown:
+            shown[row["rectifies_id"]]["rectified_by"].append(
+                {"id": row["id"], "number": row["number"], "total": row["total"], "base": row["base"]})
         invoice["period_label"] = period_label(invoice["period"]) if invoice.get("period") else ""
     return {"vat_types": VAT_TYPES, "carrier_vat_types": CARRIER_VAT_TYPES, "issuers": all_issuers, "pending": sorted(groups.values(), key=lambda g: (g["period"], g["client"].casefold(), g["issuer_id"], g["loading"])),
             "invoices": invoices, "penalties": penalty_groups(db, all_issuers)}
@@ -937,6 +951,82 @@ def create_carrier_invoice(db, data, user=""):
             "message": f"Invoice {number_text} to {carrier['name']}: {len(printed)} line{'s' if len(printed) > 1 else ''}, total {total:.2f} €."}
 
 
+MAX_RECTIFY_LINES = 20
+
+
+def create_rectification(db, data, user=""):
+    """A factura rectificativa "por diferencias" of an invoice already issued: only the difference, less (minus) or more
+    (plus), in its own series (R + the issuer's: RV-1-2026), naming the invoice it corrects and the reason. The issuer,
+    client, IVA and IRPF are the ones printed on that invoice, which does not change."""
+    original = _invoice(db, data.get("invoice_id"))
+    if original["status"] == "Cancelled":
+        raise ValueError(f"{original['number']} is cancelled.")
+    if original["rectifies_id"]:
+        raise ValueError(f"{original['number']} is already a rectificativa: rectify the original invoice again.")
+    if data.get("kind") not in ("minus", "plus"):
+        raise ValueError("Choose if the invoice goes down (−) or up (+).")
+    sign = -1 if data["kind"] == "minus" else 1
+    reason = " ".join(text(data, "reason", False, 200).split())
+    if not reason:
+        raise ValueError("Type the reason: it is printed on the rectificativa.")
+    days = {}
+    for key, label in (("issue_date", "Invoice date"), ("due_date", "Payment date")):
+        value = str(data.get(key) or "")[:10]
+        if not value and key == "due_date":
+            days[key] = None
+            continue
+        try:
+            days[key] = date.fromisoformat(value or today_iso()).isoformat()
+        except ValueError:
+            raise ValueError(f"{label}: use the format YYYY-MM-DD.") from None
+    issue_day, due_day = days["issue_date"], days["due_date"]
+    if issue_day < original["issue_date"][:10]:
+        raise ValueError(f"The date cannot be before the one of {original['number']} ({_day(original['issue_date'])}).")
+    if due_day and due_day < issue_day:
+        raise ValueError("The payment date cannot be before the invoice date.")
+    raw = data.get("lines")
+    if not isinstance(raw, list) or not raw or len(raw) > MAX_RECTIFY_LINES:
+        raise ValueError(f"Add between 1 and {MAX_RECTIFY_LINES} lines.")
+    printed = []
+    for n, line in enumerate(raw, 1):
+        concept = " ".join(str((line if isinstance(line, dict) else {}).get("concept") or "").split())[:200]
+        if not concept:
+            raise ValueError(f"Line {n}: type the concept.")
+        amount = number(line, "amount", None, 0, 1000000)
+        if amount is None or _money(amount) <= 0:
+            raise ValueError(f"Line {n}: the amount must be more than 0 € (choose − or + above).")
+        amount = sign * _money(amount)
+        printed.append({"number": "", "day": issue_day, "from": "", "to": "", "reference": "", "unload_reference": "",
+                        "km": None, "material": concept, "weight_kg": None, "basis": "trip", "rate": amount, "amount": amount,
+                        "amount_manual": None, "plate": "", "vehicles": "", "indexed": False})
+    size = _money(sum(abs(line["amount"]) for line in printed))
+    left = _money(original["base"] + (db.execute("SELECT COALESCE(SUM(base), 0) FROM invoices WHERE rectifies_id=?",
+                                                 (original["id"],)).fetchone()[0] or 0))
+    if sign < 0 and size > left:
+        raise ValueError(f"{original['number']} has {_eur(left)} left without IVA: the rectificativa cannot take off more.")
+    iva, irpf = _money(size * original["iva_pct"] / 100), _money(size * original["irpf_pct"] / 100)
+    total = sign * _money(size + iva - irpf)
+    year, series = issue_day[:4], "R" + original["series"]
+    # Numbered apart (a deleted one frees its number, like the invoices). Stored as a negative seq: the invoices'
+    # own numbers (issuer, year, seq) are never touched.
+    used = {-row[0] for row in db.execute("SELECT seq FROM invoices WHERE issuer_id=? AND year=? AND seq<0",
+                                          (original["issuer_id"], year))}
+    seq = next(n for n in range(1, len(used) + 2) if n not in used)
+    values = {key: original[key] for key in ("issuer_id", "month", "period", "client_id", "client", "truck_id", "plate",
+                                             "iva_pct", "irpf_pct", "vat_type", "vat_note", "issuer_data", "client_data",
+                                             "carrier_id")}
+    values.update(series=series, year=year, seq=-seq, number=invoice_number(series, seq, year), issue_date=issue_day,
+                  due_date=due_day, base=sign * size, iva=sign * iva, irpf=sign * irpf, total=total,
+                  notes=text(data, "notes", False, 300), lines=json.dumps(printed), status="Issued",
+                  created_at=stamp(datetime.now(UTC)), created_by=user, rectifies_id=original["id"], rectify_reason=reason)
+    if sign < 0 and not due_day and original["pay_status"] != "Charged":
+        values["collect_due"] = collection(original)["pay_due"]  # discounted when the client pays that invoice
+    cursor = db.execute("INSERT INTO invoices (" + ",".join(values) + ") VALUES (" + ",".join("?" * len(values)) + ")",
+                        tuple(values.values()))
+    return {"id": cursor.lastrowid, "number": values["number"],
+            "message": f"{values['number']} made: rectifies {original['number']}, total {_eur(total)}."}
+
+
 def _edited(row, edit):
     """A trip line as the office changed it for this invoice only (the order keeps its data): the texts, the date and
     the tractor / trailer printed."""
@@ -963,14 +1053,17 @@ def _edited(row, edit):
 
 def invoiced_amounts(db):
     """What each invoiced trip was billed, without IVA: the invoice base (indexación and edits included) shared over
-    its trips in proportion to their own prices (equally when none has one). Manual invoices have no trips."""
+    its trips in proportion to their own prices (equally when none has one). Manual invoices have no trips. What its
+    rectificativas took off or added counts too."""
     by_invoice = {}
+    rectified = {row[0]: row[1] for row in db.execute("SELECT rectifies_id, SUM(base) FROM invoices "
+                                                      "WHERE rectifies_id IS NOT NULL GROUP BY rectifies_id")}
     for row in db.execute("SELECT o.id, o.invoice_id, o.bill_amount, o.bill_rate, o.rate, o.rate_basis, o.bill_weight_kg, "
                           "o.price_eur, i.base FROM orders o JOIN invoices i ON i.id=o.invoice_id"):
         weight = line_amount({"price_eur": row["price_eur"], "amount_manual": row["bill_amount"],
                               "rate": row["bill_rate"] if row["bill_rate"] is not None else row["rate"],
                               "basis": row["rate_basis"] or "", "weight_kg": row["bill_weight_kg"]}) or 0
-        by_invoice.setdefault(row["invoice_id"], {"base": row["base"], "orders": []})["orders"].append((row["id"], weight))
+        by_invoice.setdefault(row["invoice_id"], {"base": row["base"] + rectified.get(row["invoice_id"], 0), "orders": []})["orders"].append((row["id"], weight))
     result = {}
     for invoice in by_invoice.values():
         total = sum(weight for _, weight in invoice["orders"])
@@ -983,12 +1076,73 @@ def invoiced_amounts(db):
 def cancel_invoice(db, data, user=""):
     """Cancel an invoice: it is deleted, its trips go back to Pending and its number is free for the next invoice."""
     row = _invoice(db, data.get("id"))
+    rectified = db.execute("SELECT number FROM invoices WHERE rectifies_id=? ORDER BY id DESC LIMIT 1", (row["id"],)).fetchone()
+    if rectified:
+        raise ValueError(f"{row['number']} is rectified by {rectified['number']}: delete {rectified['number']} first.")
+    if row["rectifies_id"]:
+        db.execute("DELETE FROM invoices WHERE id=?", (row["id"],))
+        return {"message": f"{row['number']} deleted: the next rectificativa takes its number."}
     # Its trips' money is in a closed pay month: that pay is cancelled first.
     refuse_if_pay_closed(db, [r["id"] for r in db.execute("SELECT id FROM orders WHERE invoice_id=?", (row["id"],))])
     db.execute("UPDATE orders SET invoice_id=NULL WHERE invoice_id=?", (row["id"],))
     db.execute("UPDATE orders SET penalty_invoice_id=NULL WHERE penalty_invoice_id=?", (row["id"],))
     db.execute("DELETE FROM invoices WHERE id=?", (row["id"],))
     return {"message": f"{row['number']} deleted: its trips are Pending again and the next invoice takes {row['number']}."}
+
+
+PAY_STATES = ("Pending", "Charged", "Expired")
+PAY_DAYS = 30  # an invoice without a payment date is expected this many days after its date
+
+
+def today_iso():
+    return datetime.now(ZONE).date().isoformat()
+
+
+def collection(invoice, today=None):
+    """Where the collection of an invoice stands: the date expected (agreed later, else printed on it, else PAY_DAYS after
+    its date) and the state: Charged by hand; Pending turns Expired after that date unless the office chose another."""
+    due = invoice.get("collect_due") or invoice.get("due_date")
+    estimated = not due
+    if estimated:
+        due = (date.fromisoformat(invoice["issue_date"][:10]) + timedelta(days=PAY_DAYS)).isoformat()
+    automatic = "Expired" if due < (today or today_iso()) else "Pending"
+    chosen = invoice.get("pay_status") or ""
+    return {"pay_due": due, "pay_due_estimated": estimated, "pay_state": chosen or automatic,
+            "pay_by_hand": chosen in ("Pending", "Expired") and chosen != automatic}
+
+
+def save_collection(db, data, user=""):
+    """The office changes the payment status of an invoice or the date it expects the money. The invoice itself (its
+    lines, amounts and printed payment date) never changes."""
+    invoice = _invoice(db, data.get("id"))
+    if invoice["status"] == "Cancelled":
+        raise ValueError(f"{invoice['number']} is cancelled.")
+    values = {}
+    if "due" in data:  # a new date: the status follows it again (a charged invoice stays charged)
+        due = str(data["due"] or "")[:10] or None
+        if due:
+            try:
+                due = date.fromisoformat(due).isoformat()
+            except ValueError:
+                raise ValueError("Payment date: use the format YYYY-MM-DD.") from None
+            if due < invoice["issue_date"][:10]:
+                raise ValueError("The payment date cannot be before the invoice date.")
+        values["collect_due"] = due
+        if invoice["pay_status"] != "Charged":
+            values["pay_status"] = ""
+    if "state" in data:
+        state = data["state"]
+        if state not in PAY_STATES:
+            raise ValueError("Choose Pending, Charged or Expired.")
+        automatic = collection({**invoice, **values, "pay_status": ""})["pay_state"]
+        values["pay_status"] = "" if state == automatic else state
+        values["charged_on"] = (invoice["charged_on"] or today_iso()) if state == "Charged" else None
+    if not values:
+        raise ValueError("Nothing to change.")
+    values["pay_by"] = user
+    db.execute("UPDATE invoices SET " + ",".join(f"{key}=?" for key in values) + " WHERE id=?", (*values.values(), invoice["id"]))
+    now = collection({**invoice, **values})
+    return {"message": f"{invoice['number']}: {now['pay_state']}.", **now}
 
 
 def _invoice(db, invoice_id):
@@ -1095,7 +1249,7 @@ def invoice_pdf(db, invoice_id):
             ops.append(b"q 149 0 0 30.8 61 779 cm /Logo Do Q")
         else:
             text(b"F2", 16, L, 790, issuer.get("name", ""))
-        text(b"F2", 12, R, 797, "INVOICE" + (" (CANCELLED)" if inv["status"] == "Cancelled" else ""), True, RED)
+        text(b"F2", 12, R, 797, ("FACTURA RECTIFICATIVA" if inv.get("rectifies_id") else "INVOICE") + (" (CANCELLED)" if inv["status"] == "Cancelled" else ""), True, RED)
         rule(275, 789, R)
         rule(275, 772, R)
         text(b"F1", 9.5, 281, 777, f"Date: {_day(inv['issue_date'])}")
@@ -1180,6 +1334,10 @@ def invoice_pdf(db, invoice_id):
         y -= 17
         rule(L, y + 9, R, b"0.9", 0.4)
     notes = []
+    if inv.get("rectifies_id"):
+        original = _invoice(db, inv["rectifies_id"])
+        notes.append(f"Factura rectificativa por diferencias de la factura {original['number']} de fecha "
+                     f"{_day(original['issue_date'])}. Motivo: {inv['rectify_reason']}")
     if issuer.get("on_behalf_by"):
         by = issuer["on_behalf_by"]
         notes.append(f"Factura expedida por {by['name']} (NIF {by['nif']}) en nombre y por cuenta de {issuer['name']} "
@@ -1188,7 +1346,7 @@ def invoice_pdf(db, invoice_id):
         notes.append(inv["vat_note"])
     if inv.get("notes") and inv["notes"] != inv.get("vat_note"):
         notes.append(inv["notes"])
-    note_rows = [part for note in notes for part in _wrap_width(note, b"F1", 7.5, R - L)][:4]
+    note_rows = [part for note in notes for part in _wrap_width(note, b"F1", 7.5, R - L)][:7 if inv.get("rectifies_id") else 4]
     # Totals and payment sit at the bottom of the last page, as on the template.
     if y < 300:
         new_page()
@@ -1209,8 +1367,9 @@ def invoice_pdf(db, invoice_id):
         text(b"F2", 8.5, x, top + 8, label, color=RED)
     text(b"F1", 8, 66, top - 11, _day(inv["due_date"]) if inv.get("due_date") else "")
     text(b"F1", 8, 132, top - 11, _money_text(inv["total"]))
-    text(b"F1", 8, 207, top - 11, f"Bank transfer IBAN: {iban_text(issuer.get('iban', ''))}")
-    bank = " · ".join(p for p in (issuer.get("bank"), f"BIC {issuer['bic']}" if issuer.get("bic") else "") if p)
+    credit = inv["total"] < 0  # a rectificativa in the client's favour: nothing to transfer to us
+    text(b"F1", 8, 207, top - 11, "Importe a favor del cliente" if credit else f"Bank transfer IBAN: {iban_text(issuer.get('iban', ''))}")
+    bank = "" if credit else " · ".join(p for p in (issuer.get("bank"), f"BIC {issuer['bic']}" if issuer.get("bic") else "") if p)
     if bank:
         text(b"F1", 7, 207, top - 21, bank)
     y = top - 32

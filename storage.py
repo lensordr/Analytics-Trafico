@@ -583,7 +583,14 @@ def initialize(target):
                                     ("orders", "penalty_invoice_id", "INTEGER"),
                                     # Office remarks about a trip (problems, claims), also after its invoice: internal only.
                                     ("orders", "observations", "TEXT NOT NULL DEFAULT ''"),
-                                    ("orders", "observations_at", "TEXT"), ("orders", "observations_by", "TEXT")):
+                                    ("orders", "observations_at", "TEXT"), ("orders", "observations_by", "TEXT"),
+                                    # Collecting the invoice (never printed): the status set by hand ('' = by the date),
+                                    # the payment date agreed later and when it was charged.
+                                    ("invoices", "pay_status", "TEXT NOT NULL DEFAULT ''"), ("invoices", "collect_due", "TEXT"),
+                                    ("invoices", "charged_on", "TEXT"), ("invoices", "pay_by", "TEXT"),
+                                    # A factura rectificativa: the invoice it corrects and why (both printed on it).
+                                    ("invoices", "rectifies_id", "INTEGER"),
+                                    ("invoices", "rectify_reason", "TEXT NOT NULL DEFAULT ''")):
             if column not in {row["name"].lower() for row in db.execute(f"PRAGMA table_info({table})")}:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
                 added.add(column)
@@ -598,6 +605,18 @@ def initialize(target):
                 city=CASE WHEN city='' THEN 'CASTELLGALÍ (BARCELONA)' ELSE city END WHERE own=1""")
         # Daily planning: the order of the cards of a tractor on a day, as the dispatcher dragged them (times unchanged).
         # Routes of a client (loading → unloading) invoiced without indexación; every other route gets it.
+        # Gastos: the invoices we have to pay, with their PDF or photos (expenses.py). downloaded_at: copied to the office PC.
+        db.execute("""CREATE TABLE IF NOT EXISTS expenses (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, supplier TEXT NOT NULL, number TEXT NOT NULL DEFAULT '',
+            issue_date TEXT NOT NULL, due_date TEXT, category TEXT NOT NULL DEFAULT 'other',
+            truck_id INTEGER REFERENCES trucks(id), base REAL, iva_pct REAL, iva REAL, irpf REAL, total REAL NOT NULL,
+            notes TEXT NOT NULL DEFAULT '', pay_status TEXT NOT NULL DEFAULT '', paid_on TEXT, pay_by TEXT,
+            created_at TEXT NOT NULL, created_by TEXT NOT NULL DEFAULT '')""")
+        db.execute("""CREATE TABLE IF NOT EXISTS expense_files (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, expense_id INTEGER NOT NULL REFERENCES expenses(id), name TEXT NOT NULL,
+            kind TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, data BLOB NOT NULL, created_at TEXT NOT NULL,
+            downloaded_at TEXT)""")
+        db.execute("CREATE INDEX IF NOT EXISTS expense_files_expense ON expense_files(expense_id)")
         db.execute("""CREATE TABLE IF NOT EXISTS route_index (
             client_id INTEGER NOT NULL, from_id INTEGER NOT NULL, to_id INTEGER NOT NULL, indexed INTEGER NOT NULL DEFAULT 1,
             PRIMARY KEY (client_id, from_id, to_id))""")

@@ -56,6 +56,73 @@ class BillingGuardTests(unittest.TestCase):
     def line(self, db, order):
         return next(l for l in billing._lines(db, "o.id=?", (order,)))
 
+    def test_collection_status(self):
+        with connect(self.database) as db, patch.object(billing, "today_iso", return_value="2030-03-02"):
+            def made(day, **extra):
+                return billing.create_invoice(db, {"order_ids": [self.order(db, day)], "issue_date": "2030-01-31", **extra})["id"]
+            def state(invoice):
+                return next(i for i in billing.billing_state(db)["invoices"] if i["id"] == invoice)
+            late, dated = made("07"), made("09", due_date="2030-03-02")
+            printed = billing._invoice(db, late)
+            self.assertEqual((state(late)["pay_due"], state(late)["pay_due_estimated"]), ("2030-03-02", True))
+            self.assertEqual(state(dated)["pay_state"], "Pending")  # the payment day itself is not late
+            with patch.object(billing, "today_iso", return_value="2030-03-03"):
+                self.assertEqual((state(late)["pay_state"], state(dated)["pay_state"]), ("Expired", "Expired"))
+                billing.save_collection(db, {"id": late, "state": "Charged"}, "ana")
+                self.assertEqual((state(late)["pay_state"], state(late)["charged_on"]), ("Charged", "2030-03-03"))
+                billing.save_collection(db, {"id": late, "state": "Expired"})  # undone
+                self.assertEqual((state(late)["pay_state"], state(late)["charged_on"]), ("Expired", None))
+                billing.save_collection(db, {"id": late, "state": "Pending"})  # kept pending by hand
+                self.assertTrue(state(late)["pay_state"] == "Pending" and state(late)["pay_by_hand"])
+                billing.save_collection(db, {"id": late, "due": "2030-04-01"})  # a new date: automatic again
+                self.assertEqual((state(late)["pay_state"], state(late)["pay_by_hand"]), ("Pending", False))
+            with patch.object(billing, "today_iso", return_value="2030-04-02"):
+                self.assertEqual(state(late)["pay_state"], "Expired")
+            for bad in ({"state": "Paid"}, {"due": "2030-01-01"}, {"due": "x"}, {}):
+                with self.assertRaises(ValueError):
+                    billing.save_collection(db, {"id": late, **bad})
+            mine = ("pay_status", "collect_due", "charged_on", "pay_by")
+            self.assertEqual({k: v for k, v in billing._invoice(db, late).items() if k not in mine},
+                             {k: v for k, v in printed.items() if k not in mine})
+
+    def test_rectification(self):
+        with connect(self.database) as db, patch.object(billing, "today_iso", return_value="2030-02-10"):
+            orders_ = [self.order(db, "07"), self.order(db, "09")]
+            made = billing.create_invoice(db, {"order_ids": orders_, "issue_date": "2030-01-31", "vat_type": "es21"})
+            untouched = billing._invoice(db, made["id"])
+            following = billing.issuers(db)[0]["next_invoice"]
+            def rectify(**extra):
+                return billing.create_rectification(db, {"invoice_id": made["id"], "kind": "minus", "reason": "Error en el peso",
+                                                         "lines": [{"concept": "Diferencia", "amount": "100.10"}], **extra})
+            minus = rectify()
+            row = billing._invoice(db, minus["id"])
+            self.assertEqual(minus["number"], f"R{untouched['series']}-1-2030")
+            self.assertEqual((row["base"], row["iva"], row["total"]), (-100.10, -21.02, -121.12))
+            self.assertEqual((row["rectifies_id"], row["client_data"]), (made["id"], untouched["client_data"]))
+            self.assertEqual(billing._invoice(db, made["id"]), untouched)
+            self.assertEqual(billing.issuers(db)[0]["next_invoice"], following)  # the invoices' numbers go on as before
+            listed = {i["id"]: i for i in billing.billing_state(db)["invoices"]}
+            self.assertEqual(listed[minus["id"]]["rectifies"], made["number"])
+            self.assertEqual(listed[made["id"]]["rectified_by"][0]["number"], minus["number"])
+            self.assertEqual(listed[minus["id"]]["pay_due"], listed[made["id"]]["pay_due"])
+            self.assertAlmostEqual(sum(billing.invoiced_amounts(db).values()), 1699.90)
+            name, pdf = billing.invoice_pdf(db, minus["id"])
+            for words in (b"FACTURA RECTIFICATIVA", made["number"].encode(), b"Error en el peso", b"-121,12"):
+                self.assertIn(words, pdf)
+            plus = rectify(kind="plus", lines=[{"concept": "Espera", "amount": 50}])
+            self.assertEqual(plus["number"], f"R{untouched['series']}-2-2030")
+            self.assertEqual(billing._invoice(db, plus["id"])["total"], 60.5)
+            for bad in ({"reason": " "}, {"kind": "x"}, {"lines": []}, {"lines": [{"concept": "", "amount": 5}]},
+                        {"lines": [{"concept": "a", "amount": 0}]}, {"lines": [{"concept": "a", "amount": 1749.91}]},
+                        {"issue_date": "2030-01-30"}, {"invoice_id": minus["id"]}):
+                with self.assertRaises(ValueError):
+                    rectify(**bad)
+            with self.assertRaisesRegex(ValueError, "is rectified by"):
+                billing.cancel_invoice(db, {"id": made["id"]})
+            billing.cancel_invoice(db, {"id": minus["id"]})
+            self.assertEqual(app.item(db, "orders", orders_[0])["invoice_id"], made["id"])  # its trips stay invoiced
+            self.assertEqual(rectify()["number"], minus["number"])
+
     def test_rate_zero_is_missing_price_and_cannot_be_invoiced(self):
         with connect(self.database) as db:
             order = self.order(db)

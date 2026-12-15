@@ -20,6 +20,7 @@ import assistant
 import autobackup
 import client
 import billing
+import expenses
 import pay
 import deca
 import driver
@@ -643,6 +644,20 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as error:
                 return self.send_body(404, {"error": str(error)})
             return self.send_body(200, body, "image/jpeg", {"Cache-Control": "private, max-age=86400"})
+        if path == "/api/expense-file":
+            try:
+                with connect(self.server.database) as db:
+                    filename, kind, body = expenses.read_file(db, dict(parse_qsl(urlsplit(self.path).query)).get("id"))
+            except ValueError as error:
+                return self.send_body(404, {"error": str(error)})
+            self.send_response(200)
+            self.send_header("Content-Type", kind)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Disposition", f'inline; filename="{filename}"')
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return self.wfile.write(body)
         if path == "/api/pay.xlsx":
             # The month of an autónomo firm, to send them so they invoice us.
             try:
@@ -740,7 +755,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.maestro_post()
         try:
             length = int(self.headers.get("Content-Length","0"))
-            limit = 3_000_000 if urlsplit(self.path).path in ("/api/itv-import", "/api/witruck-import") else 100000
+            limit = {"/api/itv-import": 3_000_000, "/api/witruck-import": 3_000_000,
+                     "/api/expense-file": expenses.MAX_REQUEST}.get(urlsplit(self.path).path, 100000)
             if not 0<length<limit:
                 raise ValueError("Invalid request size.")
             data = json.loads(self.rfile.read(length))
@@ -801,13 +817,27 @@ class Handler(BaseHTTPRequestHandler):
                 elif path == "/api/stop-status":
                     result = set_stop_status(db,data)
                 elif path == "/api/billing":
-                    result = billing.billing_state(db,data)
+                    result = {**billing.billing_state(db,data), **expenses.state(db)}
+                elif path == "/api/expense":
+                    result = expenses.save(db,data,self.auth.user(self.headers.get("Cookie")) or "")
+                elif path == "/api/expense-status":
+                    result = expenses.set_status(db,data,self.auth.user(self.headers.get("Cookie")) or "")
+                elif path == "/api/expense-delete":
+                    result = expenses.delete(db,data)
+                elif path == "/api/expense-file":
+                    result = expenses.add_file(db,data)
+                elif path == "/api/expense-file-delete":
+                    result = expenses.delete_file(db,data)
                 elif path == "/api/billing-line":
                     result = billing.save_line(db,data)
                 elif path == "/api/order-data":
                     result = edit_order_data(db,data)
                 elif path == "/api/order-observations":
                     result = save_observations(db,data,self.auth.user(self.headers.get("Cookie")) or "")
+                elif path == "/api/invoice-rectify":
+                    result = billing.create_rectification(db,data,self.auth.user(self.headers.get("Cookie")) or "")
+                elif path == "/api/invoice-collection":
+                    result = billing.save_collection(db,data,self.auth.user(self.headers.get("Cookie")) or "")
                 elif path == "/api/billing-move-client":
                     result = billing.move_client(db,data)
                 elif path == "/api/billing-client":
