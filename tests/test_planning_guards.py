@@ -54,6 +54,22 @@ class PlanningGuardTests(unittest.TestCase):
         invoice = db.execute("SELECT id FROM invoices WHERE number='V-581-2030'").fetchone()[0]
         db.execute("UPDATE orders SET invoice_id=? WHERE id=?", (invoice, order))
 
+    def test_observations_on_an_invoiced_trip(self):
+        with connect(self.database) as db:
+            order = self.completed(db)
+            self.invoice(db, order)
+            before, version = app.item(db,"orders",order), orders.current_order_version(db,order)
+            orders.save_observations(db,{"id":order,"seen":"","observations":"Client claims 2 penalizaciones"},"ana")
+            after = app.item(db,"orders",order)
+            self.assertEqual((after["observations"],after["observations_by"]),("Client claims 2 penalizaciones","ana"))
+            self.assertEqual({k for k in after if after[k] != before[k]},{"observations","observations_at","observations_by"})
+            self.assertEqual(orders.current_order_version(db,order),version)  # an open order form stays valid
+            self.assertEqual(billing.penalty_groups(db),[])  # a remark is never billed
+            with self.assertRaises(orders.Changed):  # written from a card opened before
+                orders.save_observations(db,{"id":order,"seen":"","observations":"other"},"ion")
+            orders.save_observations(db,{"id":order,"seen":after["observations_at"],"observations":""},"ana")
+            self.assertEqual(app.item(db,"orders",order)["observations"],"")
+
     def test_invoiced_order_is_frozen(self):
         with connect(self.database) as db:
             order = self.completed(db)

@@ -98,6 +98,20 @@ def edit_order_data(db, data):
     return {"message": f"{order['number']} saved."}
 
 
+def save_observations(db, data, user=""):
+    """Office remarks about a trip, at any time: also invoiced or in a closed pay month. Kept apart from the dispatch
+    notes (DeCA, WhatsApp, penalizaciones): nothing of the trip, its invoice or its pay changes."""
+    begin_write(db)
+    order = item(db, "orders", data.get("id"))
+    value = text(data, "observations", False, 5000)
+    if (data.get("seen") or "") != (order["observations_at"] or ""):
+        raise Changed(f"{order['number']}: someone else changed the observations meanwhile. Copy your text, close the card and open it again.")
+    if value != order["observations"]:
+        db.execute("UPDATE orders SET observations=?, observations_at=?, observations_by=? WHERE id=?",
+                   (value, datetime.now(UTC).isoformat(), user, order["id"]))
+    return {"message": f"{order['number']}: observations saved."}
+
+
 def order_timing(data):
     """`manual`: the dispatcher enters each arrival time (as told by the driver), no driving clock.
     `rules`: times are calculated from driving hours with the EU driving-rules clock."""

@@ -241,3 +241,6 @@ Kept by the manager. Newest first. Each entry: date · team(s) · task · result
 
 ## 2026-12-14 · Trailer on Driver pay trips (committed and pushed, user OK)
 - Manager: Driver pay screen shows tractor + trailer per trip; Excel of company drivers / autónomo internacional gets a Remolque column (local autónomos already had it). Test test_trailer_shown_for_every_pay_type; checked on a live copy.
+
+## 2026-12-15 · Observations on the trip card, also after the invoice (committed and pushed, user OK)
+- Manager: new orders.observations / _at / _by (internal, separate from dispatch notes so nothing reaches the DeCA, WhatsApp or penalizaciones); box on the order card for every status, POST /api/order-observations, stale card → 409, not printed. Invoice, pay and order version untouched. 166 tests OK; saved on invoiced 16084 in a live copy.

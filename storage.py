@@ -580,7 +580,10 @@ def initialize(target):
                                     # An invoice to an autónomo (gastos: taller, multas, AdBlue, peajes…): its carrier.
                                     ("invoices", "carrier_id", "INTEGER"),
                                     ("locations", "penalty_eur", "REAL"), ("orders", "bill_penalties", "INTEGER"),
-                                    ("orders", "penalty_invoice_id", "INTEGER")):
+                                    ("orders", "penalty_invoice_id", "INTEGER"),
+                                    # Office remarks about a trip (problems, claims), also after its invoice: internal only.
+                                    ("orders", "observations", "TEXT NOT NULL DEFAULT ''"),
+                                    ("orders", "observations_at", "TEXT"), ("orders", "observations_by", "TEXT")):
             if column not in {row["name"].lower() for row in db.execute(f"PRAGMA table_info({table})")}:
                 db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
                 added.add(column)
@@ -761,7 +764,8 @@ def initialize(target):
 
 # Written beside the order form (driver links, DeCA, billing, photos): a change there does not make an open form stale.
 VERSION_SKIP = {"driver_token", "deca_id", "deca_shipper_id", "deca_notes", "deca_created_at", "invoice_id",
-                "penalty_invoice_id", "bill_penalties", "direct_km", "docs", "undo_state"}
+                "penalty_invoice_id", "bill_penalties", "direct_km", "docs", "undo_state",
+                "observations", "observations_at", "observations_by"}
 
 
 def order_version(order, stops):
