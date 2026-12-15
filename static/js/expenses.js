@@ -31,8 +31,9 @@ function expensesPanel(){const cats=billingData.expense_categories,words=searchN
 const partWho=p=>p.truck_id?'truck-'+p.truck_id:p.trailer_id?'trailer-'+p.trailer_id:'company';
 function partLabel(who){const [kind,id]=who.split('-');return kind==='company'?'Company':(kind==='truck'?state.trucks:state.trailers).find(x=>x.id===Number(id))?.plate||'?';}
 const expenseFor=e=>e.parts.length?e.parts.map(p=>partLabel(partWho(p))).join(', '):e.plate||'';
-function partRow(who='',amount='',typed=false){const list=(items,kind)=>items.filter(x=>!x.archived_at||who===kind+'-'+x.id).sort((a,b)=>a.plate.localeCompare(b.plate)).map(x=>`<option value="${kind}-${x.id}" ${who===kind+'-'+x.id?'selected':''}>${esc(x.plate)}</option>`).join('');
-  return `<div class="rectify-line exp-part" ${typed?'data-typed':''}><select data-part="who" aria-label="Tractor, trailer or company"><option value="">Choose the plate…</option><option value="company" ${who==='company'?'selected':''}>Company (no plate)</option><optgroup label="Tractors">${list(state.trucks,'truck')}</optgroup><optgroup label="Trailers">${list(state.trailers,'trailer')}</optgroup></select><input data-part="amount" type="number" step="0.01" value="${amount}" aria-label="Part without IVA" placeholder="€ without IVA"><button type="button" class="link-button" data-part-remove aria-label="Remove line">✕</button></div>`;}
+let partSeq=0;
+function partRow(who='',amount='',typed=false){const list=(items,kind,hint)=>items.filter(x=>!x.archived_at||who===kind+'-'+x.id).sort((a,b)=>a.plate.localeCompare(b.plate)).map(x=>({id:kind+'-'+x.id,label:x.plate,hint}));
+  return `<div class="rectify-line exp-part" ${typed?'data-typed':''}><div class="plate-pick">${searchSelectField('Tractor, trailer or company','part_who_'+(++partSeq),[{id:'company',label:'Company (no plate)'},...list(state.trucks,'truck','Tractor'),...list(state.trailers,'trailer','Trailer')],who,{empty:'No plate chosen',placeholder:'Type the plate…',hiddenAttrs:'data-part="who"'})}</div><input data-part="amount" type="number" step="0.01" value="${amount}" aria-label="Part without IVA" placeholder="€ without IVA"><button type="button" class="link-button" data-part-remove aria-label="Remove line">✕</button></div>`;}
 const expenseCost=form=>{const n=k=>Number(form.elements[k].value||0);return billMoney(n('total')+n('irpf')-n('iva'));};
 const partRows=form=>[...form.querySelectorAll('.exp-part')];
 // Equal parts until an amount is typed by hand; the last cents go to the first lines, so the parts always add up.
@@ -106,7 +107,7 @@ document.addEventListener('change',event=>{const input=event.target,d=input.data
   // A date typed digit by digit: saved when it stops.
   else if(d.expenseDue||d.expensePaid){clearTimeout(input._save);input._save=setTimeout(()=>expenseChange(d.expenseDue||d.expensePaid,d.expenseDue?{due:input.value}:{paid_on:input.value}),1200);}});
 document.addEventListener('click',event=>{const el=event.target.closest?.('[data-part-add],[data-part-equal],[data-part-remove],[data-period-year]');if(!el)return;const form=el.closest('#expense-form');if(!form)return;
-  if(el.dataset.partAdd!==undefined)$('#exp-parts').insertAdjacentHTML('beforeend',partRow());else if(el.dataset.partRemove!==undefined)el.closest('.exp-part').remove();
+  if(el.dataset.partAdd!==undefined){$('#exp-parts').insertAdjacentHTML('beforeend',partRow());$('#exp-parts').lastElementChild.querySelector('.search-select-input').focus();}else if(el.dataset.partRemove!==undefined)el.closest('.exp-part').remove();
   else if(el.dataset.periodYear!==undefined){const from=form.elements.issue_date.value;if(!from){toast('Type the invoice date first.',true);return;}const end=new Date(from+'T12:00:00Z');end.setUTCFullYear(end.getUTCFullYear()+1);form.elements.period_from.value=from;form.elements.period_to.value=addDays(end.toISOString().slice(0,10),-1);return;}
   partsUpdate(form,el.dataset.partEqual!==undefined);});
 document.addEventListener('input',event=>{const input=event.target,form=input.closest?.('#expense-form');if(form&&input.dataset.part==='amount'){input.closest('.exp-part').dataset.typed='';partsUpdate(form);}});
