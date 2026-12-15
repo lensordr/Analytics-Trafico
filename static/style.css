@@ -394,6 +394,11 @@ tr.soon .service-bar{color:#f59e0b}tr.overdue .service-bar{color:#d92d20}
 .pay-subtabs{display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap}.pay-subtabs .btn.primary{margin-left:auto}.collect-card.paid strong{color:#1e6b34}.collect-state.paid{background:#e6f4ea;color:#1e6b34}
 .file-drop{position:relative;border:2px dashed #c9d4c2;border-radius:10px;padding:16px;margin-bottom:14px;text-align:center;background:#fbfcfa;color:#4d5a48}.file-drop:hover,.file-drop:focus-within{border-color:#1f3b2c}.file-drop input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}.file-drop small{display:block;margin-top:4px;color:#617287}
 .expense-files{display:flex;flex-wrap:wrap;gap:6px 12px;margin:0 0 14px}.exp-hint{color:#b42318}
+.fleet-tabs{margin-bottom:14px}.fleet-table td,.fleet-table th{white-space:nowrap}.fleet-table .neg{color:#b42318}.fleet-table .pos{color:#1e6b34}.fleet-table tbody tr[data-fleet]{cursor:pointer}.fleet-table tbody tr[data-fleet]:hover{background:#f4f8f1}.fleet-table tr.sum td{font-weight:700;border-top:2px solid var(--line)}
+.fleet-detail{background:#fbfcfa}.fleet-detail ul{margin:4px 0 10px;padding:0;list-style:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:2px 24px}.fleet-detail li{display:flex;justify-content:space-between;gap:12px;font-size:12px;white-space:normal}.fleet-detail li span{color:#4d5a48}
+.fuel-fields{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:flex-end;margin:10px 0 6px}.fuel-fields label{display:grid;gap:4px;font-size:12px}
+.fuel-assigned{margin:6px 0 0;padding-left:18px;font-size:12px}
+.fleet-staff{display:flex;flex-wrap:wrap;gap:10px 18px}.fleet-staff label{display:flex;align-items:center;gap:8px;font-size:12px}.fleet-staff input{width:110px}
 .rectify-kind{display:flex;flex-wrap:wrap;gap:8px 20px;margin:10px 0 14px}.rectify-kind label{display:flex;gap:6px;align-items:center;cursor:pointer}.rectify-kind input{width:auto}
 .rectify-line{display:grid;grid-template-columns:1fr 150px auto;gap:8px;margin-bottom:8px;align-items:center}.rectify-link{display:block;color:#5677a7}
 .order-observations{margin:14px 0}.order-observations textarea{width:100%}

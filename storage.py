@@ -617,6 +617,31 @@ def initialize(target):
             kind TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, data BLOB NOT NULL, created_at TEXT NOT NULL,
             downloaded_at TEXT)""")
         db.execute("CREATE INDEX IF NOT EXISTS expense_files_expense ON expense_files(expense_id)")
+        # Who each invoice to pay is for: its cost without IVA split over tractors and trailers (neither = the company),
+        # and the days it covers (an insurance: shared over them in Result per truck, fleet.py).
+        db.execute("""CREATE TABLE IF NOT EXISTS expense_parts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, expense_id INTEGER NOT NULL REFERENCES expenses(id),
+            truck_id INTEGER REFERENCES trucks(id), trailer_id INTEGER REFERENCES trailers(id), amount REAL NOT NULL)""")
+        db.execute("CREATE INDEX IF NOT EXISTS expense_parts_expense ON expense_parts(expense_id)")
+        expense_columns = {row["name"].lower() for row in db.execute("PRAGMA table_info(expenses)")}
+        for column in ("period_from", "period_to"):
+            if column not in expense_columns:
+                db.execute(f"ALTER TABLE expenses ADD COLUMN {column} TEXT")
+        # The company's Seguridad Social of a driver: € a month, from a month on.
+        db.execute("""CREATE TABLE IF NOT EXISTS staff_costs (
+            driver_id INTEGER NOT NULL REFERENCES drivers(id), month_from TEXT NOT NULL, amount REAL NOT NULL,
+            PRIMARY KEY (driver_id, month_from))""")
+        # Fuel cards (fuel.py): the fills of the Eurowag and Petromiralles files (amount NULL: not in euros, to type)
+        # and those typed by hand (with their truck_id),
+        # and the tractor of each card, or of a plate as the files write it, from a day on (truck NULL = the company).
+        db.execute("""CREATE TABLE IF NOT EXISTS fuel_fills (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL, day TEXT NOT NULL, time TEXT, plate TEXT, card TEXT,
+            station TEXT, country TEXT, product TEXT NOT NULL, litres REAL NOT NULL, file_amount REAL NOT NULL, amount REAL,
+            file_name TEXT, imported_at TEXT NOT NULL, imported_by TEXT,
+            truck_id INTEGER REFERENCES trucks(id))""")
+        db.execute("CREATE INDEX IF NOT EXISTS fuel_fills_day ON fuel_fills(day)")
+        db.execute("""CREATE TABLE IF NOT EXISTS fuel_cards (
+            code TEXT NOT NULL, day_from TEXT NOT NULL, truck_id INTEGER REFERENCES trucks(id), PRIMARY KEY (code, day_from))""")
         db.execute("""CREATE TABLE IF NOT EXISTS route_index (
             client_id INTEGER NOT NULL, from_id INTEGER NOT NULL, to_id INTEGER NOT NULL, indexed INTEGER NOT NULL DEFAULT 1,
             PRIMARY KEY (client_id, from_id, to_id))""")

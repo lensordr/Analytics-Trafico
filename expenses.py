@@ -50,9 +50,45 @@ def _title(row):
     return f"{row['supplier']} {row['number']}".strip()
 
 
+def cost(row):
+    """What the invoice costs us, without IVA (the IRPF kept is still paid, to Hacienda)."""
+    return round((row["total"] or 0) + (row["irpf"] or 0) - (row["iva"] or 0), 2)
+
+
+def parts(db):
+    """{expense id: [{truck_id, trailer_id, amount}]}: how each invoice is split (neither id = the company)."""
+    found = {}
+    for row in db.execute("SELECT expense_id, truck_id, trailer_id, amount FROM expense_parts ORDER BY id"):
+        found.setdefault(row["expense_id"], []).append({"truck_id": row["truck_id"], "trailer_id": row["trailer_id"],
+                                                        "amount": row["amount"]})
+    return found
+
+
+def _read_parts(db, raw, total):
+    """The split typed on the form: every plate once, adding up to the cost exactly. Empty = not split yet."""
+    if not isinstance(raw, list) or len(raw) > 100:
+        raise ValueError("The split of the invoice is not valid.")
+    result, seen = [], set()
+    for line in raw:
+        kind, _, value = str((line if isinstance(line, dict) else {}).get("who") or "").partition("-")
+        if kind not in ("truck", "trailer", "company"):
+            raise ValueError("Choose the tractor, the trailer or Company on every line of the split.")
+        vehicle = item(db, kind + "s", value)["id"] if kind != "company" else None
+        if (kind, vehicle) in seen:
+            raise ValueError("The same plate is twice in the split.")
+        seen.add((kind, vehicle))
+        result.append({"truck_id": vehicle if kind == "truck" else None, "trailer_id": vehicle if kind == "trailer" else None,
+                       "amount": billing._money(number(line, "amount", None, -1_000_000, 1_000_000))})
+    gap = round(total - sum(p["amount"] for p in result), 2)
+    if result and gap:
+        raise ValueError(f"The split does not match the invoice: {billing._eur(gap)} of {billing._eur(total)} without IVA "
+                         + ("left to split." if (gap > 0) == (total > 0) else "too much."))
+    return result
+
+
 def state(db):
     """Every invoice still to pay and the last 1000 (no file contents)."""
-    files = {}
+    files, split = {}, parts(db)
     for row in db.execute("SELECT id, expense_id, name, kind FROM expense_files ORDER BY id"):
         files.setdefault(row["expense_id"], []).append({"id": row["id"], "name": row["name"], "kind": row["kind"]})
     found = []
@@ -60,7 +96,8 @@ def state(db):
                           "OR e.id IN (SELECT id FROM expenses ORDER BY issue_date DESC, id DESC LIMIT 1000) "
                           "ORDER BY e.issue_date DESC, e.id DESC"):
         expense = {key.lower(): row[key] for key in row.keys()}
-        found.append({**expense, **status(expense), "files": files.get(expense["id"], [])})
+        found.append({**expense, **status(expense), "files": files.get(expense["id"], []),
+                      "cost": cost(expense), "parts": split.get(expense["id"], [])})
     return {"expenses": found, "expense_categories": CATEGORIES}
 
 
@@ -101,12 +138,26 @@ def save(db, data, user=""):
               "base": amount("base"),
               "iva_pct": None if data.get("iva_pct") in (None, "") else number(data, "iva_pct", None, 0, 30),
               "iva": amount("iva"), "irpf": amount("irpf"), "total": amount("total"), "notes": text(data, "notes", False, 1000)}
+    for key in ("period_from", "period_to"):
+        if key in data or not current:
+            values[key] = _day(data.get(key), "Period")
+    period = [values.get(key, current and current[key]) for key in ("period_from", "period_to")]
+    if bool(period[0]) != bool(period[1]):
+        raise ValueError("Enter both days of the period, from and to (or none).")
+    if period[0] and not 0 <= (date.fromisoformat(period[1]) - date.fromisoformat(period[0])).days <= 1830:
+        raise ValueError("The period must end after it starts (at most 5 years).")
     if values["category"] not in CATEGORIES:
         raise ValueError("Choose the category.")
     if not values["total"]:
         raise ValueError("Enter the total to pay (negative for an abono).")
     if values["due_date"] and values["due_date"] < values["issue_date"]:
         raise ValueError("The payment date cannot be before the invoice date.")
+    split = None
+    if "parts" in data:
+        split = _read_parts(db, data["parts"], cost(values))
+        values["truck_id"] = None  # the split says it now
+    elif current and cost(values) != cost(current) and parts(db).get(current["id"]):
+        raise ValueError("This invoice is split over several plates: reload the page to change its amounts.")
     if not data.get("duplicate_ok"):
         same = _duplicate(db, values, current and current["id"])
         if same:
@@ -117,11 +168,22 @@ def save(db, data, user=""):
             values["pay_status"] = ""  # a new date: the status follows it again
         db.execute("UPDATE expenses SET " + ",".join(f"{key}=?" for key in values) + " WHERE id=?",
                    (*values.values(), current["id"]))
+        _save_parts(db, current["id"], split)
         return {"id": current["id"], "message": f"{_title(values)} saved."}
     values.update(created_at=stamp(datetime.now(UTC)), created_by=user)
     cursor = db.execute("INSERT INTO expenses (" + ",".join(values) + ") VALUES (" + ",".join("?" * len(values)) + ")",
                         tuple(values.values()))
+    _save_parts(db, cursor.lastrowid, split)
     return {"id": cursor.lastrowid, "message": f"{_title(values)} added."}
+
+
+def _save_parts(db, expense_id, split):
+    if split is None:
+        return
+    db.execute("DELETE FROM expense_parts WHERE expense_id=?", (expense_id,))
+    for part in split:
+        db.execute("INSERT INTO expense_parts (expense_id, truck_id, trailer_id, amount) VALUES (?,?,?,?)",
+                   (expense_id, part["truck_id"], part["trailer_id"], part["amount"]))
 
 
 def set_status(db, data, user=""):
@@ -153,6 +215,7 @@ def set_status(db, data, user=""):
 def delete(db, data):
     expense = _row(db, data.get("id"))
     db.execute("DELETE FROM expense_files WHERE expense_id=?", (expense["id"],))
+    db.execute("DELETE FROM expense_parts WHERE expense_id=?", (expense["id"],))
     db.execute("DELETE FROM expenses WHERE id=?", (expense["id"],))
     return {"message": f"{_title(expense)} deleted."}
 

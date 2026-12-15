@@ -21,6 +21,8 @@ import autobackup
 import client
 import billing
 import expenses
+import fleet
+import fuel
 import pay
 import deca
 import driver
@@ -53,7 +55,7 @@ TOKEN = secrets.token_urlsafe(32)
 CHANGES = {"n": 0}
 BOOT_ID = secrets.token_hex(4)
 # /maestro/api/pipeline writes only to the separate Maestro database, never to this app's data.
-READ_ONLY_POSTS = {"/login", "/api/preview", "/api/clock", "/oauth/register", "/oauth/token", "/oauth/authorize", "/maestro/api/pipeline"}
+READ_ONLY_POSTS = {"/login", "/api/fleet-month", "/api/fuel", "/api/preview", "/api/clock", "/oauth/register", "/oauth/token", "/oauth/authorize", "/maestro/api/pipeline"}
 # What the workshop account may save: the km of the oil changes and the month-end km, nothing else.
 # Installable app (PWA): the manifest, its icons and the service worker load before signing in.
 PWA_FILES = ("/manifest.webmanifest", "/sw.js", "/icon-180.png", "/icon-192.png", "/icon-512.png")
@@ -755,7 +757,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.maestro_post()
         try:
             length = int(self.headers.get("Content-Length","0"))
-            limit = {"/api/itv-import": 3_000_000, "/api/witruck-import": 3_000_000,
+            limit = {"/api/itv-import": 3_000_000, "/api/witruck-import": 3_000_000, "/api/fuel-import": 3_000_000,
                      "/api/expense-file": expenses.MAX_REQUEST}.get(urlsplit(self.path).path, 100000)
             if not 0<length<limit:
                 raise ValueError("Invalid request size.")
@@ -818,6 +820,24 @@ class Handler(BaseHTTPRequestHandler):
                     result = set_stop_status(db,data)
                 elif path == "/api/billing":
                     result = {**billing.billing_state(db,data), **expenses.state(db)}
+                elif path == "/api/fleet-month":
+                    result = fleet.month_result(db,data)
+                elif path == "/api/fuel":
+                    result = fuel.state(db)
+                elif path == "/api/fuel-import":
+                    result = fuel.import_file(db,data,self.auth.user(self.headers.get("Cookie")) or "")
+                elif path == "/api/fuel-add":
+                    result = fuel.add(db,data,self.auth.user(self.headers.get("Cookie")) or "")
+                elif path == "/api/fuel-delete":
+                    result = fuel.delete(db,data)
+                elif path == "/api/fuel-undo":
+                    result = fuel.delete_import(db,data)
+                elif path == "/api/fuel-card":
+                    result = fuel.assign(db,data)
+                elif path == "/api/fuel-euros":
+                    result = fuel.set_euros(db,data)
+                elif path == "/api/staff-cost":
+                    result = fleet.save_social(db,data)
                 elif path == "/api/expense":
                     result = expenses.save(db,data,self.auth.user(self.headers.get("Cookie")) or "")
                 elif path == "/api/expense-status":
