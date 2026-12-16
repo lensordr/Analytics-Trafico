@@ -410,3 +410,6 @@ tr.soon .service-bar{color:#f59e0b}tr.overdue .service-bar{color:#d92d20}
 .order-observations{margin:14px 0}.order-observations textarea{width:100%}
 .bill-notes{color:#8a5a00;white-space:normal;max-width:320px}
 .pen-price{display:flex;align-items:center;gap:6px;font-size:13px}.pen-price input{width:100px}
+/* A day, and an optional fixed hour (order form, change day). */
+.day-hour-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.day-hour-row>input[type=date]{flex:1 1 130px;width:auto;min-width:0}.day-hour-time{display:flex;gap:4px;align-items:center}.day-hour-time input{width:100px}
+.eta-edit .day-hour{text-align:left}

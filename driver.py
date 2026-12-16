@@ -150,8 +150,11 @@ def lang_of(value):
     return value if value in TEXT else "ro"
 
 
-def _when(value, lang):
+def _when(value, lang, day_only=False):
+    """`day_only`: planned only by day; the hour the app gave it is not shown."""
     moment = parse_time(value).astimezone(ZONE)
+    if day_only:
+        return f"{DAYS[lang][moment.weekday()]} {moment:%d.%m}"
     return f"{DAYS[lang][moment.weekday()]} {moment:%d.%m %H:%M}"
 
 
@@ -343,7 +346,7 @@ def render(token, order, stops, places, lang, confirm_seq=None, message="", erro
             lines.append(f'<div class="stop-docs{"" if sent else " missing"}">'
                          + (f'📄 {t["docs"]}: {sent} {t["photos_word"]}' if sent else t["docs_missing"])
                          + f' · <a href="{base}?l={lang}&photo={stop["seq"]}#docs">{t["add_photo"]}</a></div>')
-        lines.append(f'<div class="stop-time">{t["done"] + " " + _when(stop["done_at"], lang) if done and stop["done_at"] else t["planned"] + " " + _when(stop["planned_at"], lang)}</div>')
+        lines.append(f'<div class="stop-time">{t["done"] + " " + _when(stop["done_at"], lang) if done and stop["done_at"] else t["planned"] + " " + _when(stop["planned_at"], lang, stop.get("day_only"))}</div>')
         lines.append(f'<a class="map small" href="{maps_url(place)}">{t["map"]}</a>')
         items.append(f'<li class="{"done" if done else ""}">{"".join(lines)}</li>')
     parts.append(f'<ol class="stops">{"".join(items)}</ol>')

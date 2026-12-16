@@ -14,6 +14,10 @@ const addDays=(day,n)=>new Date(Date.parse(day+'T12:00:00Z')+n*86400000).toISOSt
 const formatDay=(day,full=false)=>new Intl.DateTimeFormat('en-GB',{weekday:full?'long':'short',day:'numeric',month:full?'long':'short',timeZone:'UTC'}).format(new Date(day+'T12:00:00Z'));
 const formatTime=value=>value?new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/Madrid'}).format(new Date(value)):'—';
 const formatDate=value=>value?formatDay(dayOf(value))+' · '+formatTime(value):'—';
+// A stop or order planned only by day (the app set its hour): the hour is never shown.
+const planDate=(value,dayOnly)=>value&&dayOnly?formatDay(dayOf(value)):formatDate(value);
+const stopDate=s=>planDate(s.planned_at,s.day_only);
+const lastStopDayOnly=o=>!!o.stops?.at(-1)?.day_only;
 const hours=value=>Number(value).toLocaleString('en-GB',{maximumFractionDigits:1})+' h';
 const km=value=>value==null?'Unknown':Number(value).toLocaleString('en-GB',{maximumFractionDigits:1})+' km';
 const getLocation=id=>state.locations.find(x=>x.id===Number(id));

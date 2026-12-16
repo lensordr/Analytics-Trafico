@@ -18,7 +18,7 @@ function requestRoute(r){return `${requestPlace(r.from_id,r.from_text,r.from_pla
 function requestDayLabel(r){return new Date(r.load_date+'T12:00:00').toLocaleDateString('en-GB',{weekday:'short',day:'2-digit',month:'2-digit'})+(r.load_time?' · '+r.load_time:'');}
 // "24 t", "26,5t", "24000 kg" → kg for the order form; anything else stays in the notes.
 function requestKg(weight){const m=String(weight||'').replace(',','.').match(/^\s*(\d+(?:\.\d+)?)\s*(t|tn|ton|tons|toneladas|kg)?\s*$/i);if(!m)return null;const v=Number(m[1]),unit=(m[2]||'t').toLowerCase();const kg=unit==='kg'?v:v*1000;return kg>=1000&&kg<=60000?kg:null;}
-function requestPickup(r){const time=/^\d{1,2}[:.]\d{2}/.test(r.load_time)?r.load_time.slice(0,5).replace('.',':').padStart(5,'0'):'08:00';return `${r.load_date}T${time}`;}
+function requestPickup(r){const time=/^\d{1,2}[:.]\d{2}/.test(r.load_time)?r.load_time.slice(0,5).replace('.',':').padStart(5,'0'):'';return time?`${r.load_date}T${time}`:r.load_date;}
 // The tariff put on an order made from the request: never one with stops between (the order has none yet), and only
 // when exactly one active tariff of the client fits the route; else the office chooses the price.
 function requestAutoTariff(r){const all=state.tariffs||[],plain=t=>t&&!tariffVia(t).length,own=r.tariff_id&&all.find(t=>t.id===r.tariff_id);if(own)return plain(own)?own:null;
@@ -58,7 +58,7 @@ function requestsView(){const all=loadRequests(),counts={New:0,Planned:0,Rejecte
   <div class="req-list">${shown.map(requestCard).join('')||`<div class="empty"><div class="empty-symbol">📨</div><h3>No ${requestFilter==='All'?'':requestFilter.toLowerCase()+' '}requests</h3><p>Send a client their link: Saved locations → the client → 🔗 Client link.</p></div>`}</div></section>`;}
 function openRequestOrder(id){const r=loadRequests().find(x=>x.id===Number(id));if(!r)return;const kg=requestKg(r.weight),tariff=requestAutoTariff(r);
   const notes=[r.reference&&`Client ref: ${r.reference}`,r.material&&`Material: ${r.material}`,!kg&&r.weight&&`Weight: ${r.weight}`,r.unload_by&&`Unload by ${r.unload_by}`,!r.from_id&&`Loading (to add): ${r.from_text}`,!r.to_id&&`Unloading (to add): ${r.to_text}`,r.contact&&`Contact: ${r.contact}`,r.notes].filter(Boolean).join('\n');
-  openOrder({loading_id:r.from_id||'',unloading_id:r.to_id||'',pickup_at:requestPickup(r),client_id:r.client_id,loading_weight_kg:kg||undefined,notes});
+  openOrder({loading_id:r.from_id||'',unloading_id:r.to_id||'',pickup_at:requestPickup(r),keep_hours:true,client_id:r.client_id,loading_weight_kg:kg||undefined,notes});
   const form=$('#order-form');if(!form)return;form.insertAdjacentHTML('afterbegin',`<input type="hidden" name="request_id" value="${r.id}">`);
   if(tariff&&typeof applyTariff==='function')applyTariff(form,tariff);
   for(const name of ['loading_id','unloading_id'])form.elements[name]?.dispatchEvent(new Event('change',{bubbles:true}));

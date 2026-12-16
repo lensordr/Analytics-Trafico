@@ -559,6 +559,9 @@ def initialize(target):
                                     ("invoices", "vat_note", "TEXT NOT NULL DEFAULT ''"),
                                     # A parked trailer: when the next tractor takes it (planned) and when it did.
                                     ("order_stops", "pickup_at", "TEXT"), ("order_stops", "picked_up_at", "TEXT"),
+                                    # 1 = the office chose only the day: the hour was set by the app and is not shown.
+                                    ("orders", "day_only", "INTEGER NOT NULL DEFAULT 0"),
+                                    ("order_stops", "day_only", "INTEGER NOT NULL DEFAULT 0"),
                                     # What a confirmation changed on the tractors and trailers (JSON), so its undo puts
                                     # back the trailer situation from before it.
                                     ("order_stops", "undo_state", "TEXT"),

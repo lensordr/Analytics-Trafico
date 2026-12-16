@@ -1,7 +1,8 @@
 """Loading orders: journey stops, timing, conflicts, stop confirmations and ETAs."""
 
 import json
-from datetime import datetime, timedelta
+import re
+from datetime import date, datetime, time, timedelta
 
 import routing
 from common import Changed, identity, item, text
@@ -136,22 +137,71 @@ def manual_leg(source, km_key, hours_key, label, manual_times=False):
     return km, hours
 
 
+def only_day(value):
+    """The office gave a day without an hour ("2030-01-07"): the app sets the hour."""
+    return bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(value or "")))
+
+
+def at_hour(day, hour):
+    """That local day ("2030-01-07" or a date) at `hour` (a number, or the local hour of another moment)."""
+    clock = time(hour) if isinstance(hour, int) else hour.astimezone(ZONE).time().replace(tzinfo=None, fold=0)
+    return parse_time(datetime.combine(date.fromisoformat(str(day)), clock).isoformat())
+
+
+def local_day(moment):
+    return moment.astimezone(ZONE).date()
+
+
+DAY_START, DAY_LAST = 8, 18  # hours the app gives: the first trip of a day, and the last one it spreads over the day
+
+
+def auto_pickup(db, truck_id, day, order_id=0):
+    """The hour of a loading of which only the day is known: 08:00, or after the tractor's other trips of that day, in
+    the order they were made. Always on the chosen day. An order edited on its same day and tractor keeps its place."""
+    try:
+        start, last = at_hour(day, DAY_START), at_hour(day, DAY_LAST)
+    except ValueError:
+        raise ValueError("Choose a valid loading day.") from None
+    wanted = date.fromisoformat(str(day))
+    if order_id:
+        saved = item(db, "orders", order_id)
+        if saved["truck_id"] == truck_id and local_day(parse_time(saved["pickup_at"])) == wanted:
+            return parse_time(saved["pickup_at"])
+    at, newest = start, None
+    for _, parts in all_segments(db, order_id).values():
+        for part in parts:
+            if part[0] != truck_id:
+                continue
+            if local_day(part[2]) == wanted:
+                newest = max(newest or part[2], part[2])
+                # A trip unloaded on another day leaves the rest of this one for the next loading.
+                at = max(at, part[3] if local_day(part[3]) == wanted else part[2] + timedelta(hours=1))
+            elif part[2] < start and local_day(part[3]) == wanted:
+                at = max(at, part[3])
+    at = min(at, last)
+    if newest and at <= newest:
+        at = newest + timedelta(minutes=5)
+    at = at.replace(second=0, microsecond=0)
+    at += timedelta(minutes=-at.minute % 5)
+    return min(at, at_hour(day, 23))
+
+
 def manual_plan(pickup, stops):
-    """Plan from arrival times entered by the dispatcher; no rests are added or checked."""
+    """Plan from the arrivals entered by the dispatcher (an hour, only a day, or nothing); no rests are added or
+    checked. An hour that does not fit after the previous stop moves after it, it never refuses the order."""
     times, timeline, previous_end = [], [], None
     for index, stop in enumerate(stops):
         arrival = pickup if index == 0 else stop["arrive_at"]
-        if previous_end and arrival < previous_end and stop.get("estimated"):
-            arrival = previous_end
         if previous_end and arrival < previous_end:
-            raise ValueError(f"Stop {index + 1} ({stop['kind'].lower()}, {stop['location']['city']}): the arrival "
-                             f"cannot be before the previous stop finishes ({stamp(previous_end)[11:16]} on {stamp(previous_end)[:10]}).")
+            stop["moved"] = None if stop.get("estimated") else arrival
+            arrival = previous_end
         if previous_end and arrival > previous_end:
             timeline.append({"kind": "On the road (estimated, with breaks and rests)" if stop.get("estimated") else "On the road (time from driver)",
                              "start": stamp(previous_end), "end": stamp(arrival),
                              "minutes": round((arrival - previous_end).total_seconds() / 60)})
         # Arriving after 18:30 (or on Sunday): the loading/unloading is the next working morning.
-        start = working_start(arrival) if index and stop["kind"] in WORK_KINDS else arrival
+        # A day chosen by the office is kept.
+        start = working_start(arrival) if index and stop["kind"] in WORK_KINDS and not stop.get("arrive_day") else arrival
         if start > arrival:
             timeline.append({"kind": closed_label(start), "start": stamp(arrival), "end": stamp(start),
                              "minutes": round((start - arrival).total_seconds() / 60)})
@@ -160,7 +210,8 @@ def manual_plan(pickup, stops):
             timeline.append({"kind": stop["kind"], "start": stamp(start), "end": stamp(end),
                              "minutes": round(stop["handling_hours"] * 60)})
         times.append({"arrival_at": stamp(arrival), "start_at": stamp(start), "end_at": stamp(end),
-                      "next_day": start > arrival, "estimated": bool(stop.get("estimated"))})
+                      "next_day": start > arrival, "estimated": bool(stop.get("estimated")),
+                      "day_chosen": bool(stop.get("arrive_day")), "day_only": bool(stop.get("day_only"))})
         previous_end = end
     return {"timing": "manual", "departure_at": times[0]["end_at"], "arrival_at": times[-1]["arrival_at"],
             "unloading_at": times[-1]["start_at"], "available_at": times[-1]["end_at"],
@@ -210,7 +261,7 @@ def journey_stops(db, data, create=False):
                 "handling_hours": number(extra, "handling_hours", 0.5 if kind in QUICK_STOPS else DEFAULT_HANDLING_HOURS, 0, 6),
                 "leg": manual_leg(extra, "leg_km", "leg_hours", f"Stop {index}", manual_times)}
         if manual_times:
-            stop["arrive_at"] = optional_arrival(extra, "arrive_at")
+            stop.update(optional_arrival(extra, "arrive_at"))
         if kind == "Loading":
             stop["material"] = chosen_material(db, extra.get("material_id"))
         if kind in ("Loading", "Unloading"):
@@ -238,19 +289,24 @@ def journey_stops(db, data, create=False):
                   "weight_kg": weight(data, "unloading_weight_kg", "Final unloading"),
                   "leg": manual_leg(data, "distance_km", "driving_hours", "Unloading leg", manual_times)})
     if manual_times:
-        stops[-1]["arrive_at"] = optional_arrival(data, "unloading_arrive_at")
+        stops[-1].update(optional_arrival(data, "unloading_arrive_at"))
     return stops
 
 
 def optional_arrival(source, key):
-    """Manual times: an empty arrival is estimated from the driving time (see estimate_arrivals)."""
-    return parse_time(source[key]) if source.get(key) else None
+    """Manual times: an hour, only a day, or nothing. The hour is then estimated from the driving time
+    (see estimate_arrivals) and not shown (`day_only`)."""
+    value = source.get(key)
+    if only_day(value):
+        return {"arrive_at": None, "arrive_day": value, "day_only": True}
+    return {"arrive_at": parse_time(value), "day_only": False} if value else {"arrive_at": None, "day_only": True}
 
 
 def estimate_arrivals(pickup, stops):
     """Fill the empty arrival times: a rested single driver, the driving time of each leg with breaks and rests,
     and the closing time of loading/unloading places. Times the dispatcher entered are kept."""
     clock = Clock(pickup)
+    stops[0]["start_at"] = pickup
     clock.run(stops[0]["kind"], round(stops[0]["handling_hours"] * 60))
     for index, stop in enumerate(stops[1:], start=2):
         if stop.get("arrive_at"):
@@ -259,12 +315,20 @@ def estimate_arrivals(pickup, stops):
             else:
                 clock = Clock(stop["arrive_at"])
         else:
-            if stop["leg_hours"] <= 0:
-                raise ValueError(f"Stop {index} ({stop['kind'].lower()}, {stop['location']['city']}): enter the planned "
-                                 "arrival, or the driving time from the previous stop, so the arrival can be estimated.")
-            clock.run("Driving", round(stop["leg_hours"] * 60))
+            ready = clock.t
+            clock.run("Driving", round((stop["leg_hours"] or stop["leg_km"] / EMPTY_SPEED or 0.25) * 60))
+            if stop.get("arrive_day") and date.fromisoformat(stop["arrive_day"]) < local_day(stops[index - 2]["start_at"]):
+                stop["wrong_day"], stop["arrive_day"] = stop["arrive_day"], None  # before the previous stop: calculated
+            if stop.get("arrive_day"):
+                day = stop["arrive_day"]
+                at = max(ready, min(max(clock.t, at_hour(day, DAY_START)), at_hour(day, DAY_LAST)))
+                if at >= clock.t:
+                    clock.advance_idle(at)
+                else:
+                    clock = Clock(at)
             stop["arrive_at"], stop["estimated"] = clock.t, True
-        if stop["kind"] in WORK_KINDS:
+        stop["start_at"] = clock.t
+        if stop["kind"] in WORK_KINDS and not stop.get("arrive_day"):
             opens = working_start(clock.t)
             if opens > clock.t:
                 clock.advance_idle(opens)
@@ -285,9 +349,11 @@ def build_plan(db, data, create=False):
             raise ValueError(f"Choose the {label}.")
     if not truck["active"] or not driver["active"]:
         raise ValueError("The selected truck and driver must be active.")
-    pickup = parse_time(data.get("pickup_at"))
+    by_day = only_day(data.get("pickup_at"))
+    pickup = auto_pickup(db, truck["id"], data["pickup_at"], int(data.get("id") or 0)) if by_day else parse_time(data.get("pickup_at"))
     trailer = selected_trailer(db, data, create)
     stops = journey_stops(db, data, create)
+    stops[0]["day_only"] = by_day and order_timing(data) == "manual"
     changes = [stop for stop in stops if stop["kind"] == "Tractor change"]
     if changes and order_timing(data) != "manual":
         raise ValueError("An order with a tractor change uses arrival times you enter (Arrival times: I enter them), "
@@ -344,7 +410,7 @@ def build_plan(db, data, create=False):
                        "driving_hours": b["leg_hours"]} for a, b in zip(stops, stops[1:])]}
     if mode == "here":
         route["profile"] = {key: truck[key] for key in ("height", "width", "length", "weight")}
-    route["empty"] = empty_leg(db, truck, pickup, stops[0]["location"], int(data.get("id") or 0))
+    route["empty"] = empty_leg(db, truck, pickup, stops[0]["location"], int(data.get("id") or 0), by_day)
     if order_timing(data) == "manual":
         estimate_arrivals(pickup, stops)
         plan = manual_plan(pickup, stops)
@@ -381,7 +447,14 @@ def day_notices(stops, plan):
     for stop, times in zip(stops, plan["stops"]):
         start = parse_time(times["start_at"]).astimezone(ZONE)
         what = f"{stop['kind'].lower()} in {stop['location']['city']}"
-        if times.get("next_day"):
+        if stop.get("moved"):
+            notes.append(f"{what[0].upper() + what[1:]}: {stop['moved'].astimezone(ZONE):%a %d.%m %H:%M} is before the previous "
+                         f"stop finishes → planned {start:%a %d.%m} at {start:%H:%M}.")
+        if stop.get("wrong_day"):
+            notes.append(f"{what[0].upper() + what[1:]}: the day chosen was before the previous stop → planned {start:%a %d.%m}.")
+        if times.get("next_day") and stop.get("day_only"):
+            notes.append(f"{what[0].upper() + what[1:]}: does not fit on the same day → planned {start:%a %d.%m}.")
+        elif times.get("next_day"):
             notes.append(f"{what[0].upper() + what[1:]}: arrives {parse_time(times['arrival_at']).astimezone(ZONE):%a %d.%m %H:%M}, "
                          f"after closing (18:30) or on Sunday → planned {start:%a %d.%m} at {start:%H:%M}.")
         if stop["kind"] in WORK_KINDS and start.weekday() == 5:
@@ -392,13 +465,16 @@ def day_notices(stops, plan):
 ROAD_FACTOR, EMPTY_SPEED = 1.25, 65  # road km ≈ air km × 1.25, at ~65 km/h, when HERE is not available
 
 
-def empty_leg(db, truck, pickup, destination, exclude=0):
+def empty_leg(db, truck, pickup, destination, exclude=0, by_day=False):
     """Km without load: from where the tractor is before this order (end of its previous part, else its reported
     location) to the first stop. HERE truck route when configured, otherwise an estimate from the straight line."""
     best = None
     for order_id, (number, parts) in all_segments(db, exclude).items():
-        for index, (truck_id, _, _, end, _, last) in enumerate(parts):
-            if truck_id == truck["id"] and end <= pickup + timedelta(minutes=1) and (best is None or end > best[0]):
+        for index, (truck_id, _, start, end, _, last) in enumerate(parts):
+            # Only the day is known: the trip before is the last one that starts before this one.
+            before = start < pickup if by_day else end <= pickup + timedelta(minutes=1)
+            end = start if by_day else end
+            if truck_id == truck["id"] and before and (best is None or end > best[0]):
                 # all_segments knows only the tractor-change stops: the last part ends at the order's final stop.
                 best = (end, order_id, last if index < len(parts) - 1 else None, number)
     if best:
@@ -506,10 +582,20 @@ def same_trailer(one, other):
     return bool((one[0] and one[0] == other[0]) or (one[1] and other[1] and one[1].casefold() == other[1].casefold()))
 
 
-def plan_problems(db, segments, spans, exclude=0, pickup=False):
+def by_day_orders(db):
+    """Orders of which the office chose only the day. On the same tractor they follow the other trips: their hours were
+    set by the app, so they never count as overlapping."""
+    return {row["id"] for row in db.execute("SELECT id FROM orders WHERE day_only=1 AND status!='Cancelled'")}
+
+
+def tractors_of(parts):
+    return {part[0] for part in parts}
+
+
+def plan_problems(db, segments, spans, exclude=0, pickup=False, day_only=False):
     """Clashes of an order's tractor parts `segments` [(truck_id, driver_id, start, end)] and trailer `spans` with the
-    other orders: (refused, trailers). Refused: the same driver on another tractor at the same time. `trailers` only
-    warns, the office plans trailers freely and the real one is checked when the loading is confirmed: the same
+    other orders: (drivers, trailers). `drivers`: the same driver on another tractor at the same time (refused only
+    with the driving-rules clock). `trailers` only warns, the office plans trailers freely and the real one is checked when the loading is confirmed: the same
     trailer with another tractor, or the same tractor with two trailers. A loaded trailer waiting at a tractor change
     counts until it is picked up, except for the order that picks it up (`pickup`). Parallel local shuttles (same
     tractor, same trailer) are in neither list."""
@@ -521,7 +607,10 @@ def plan_problems(db, segments, spans, exclude=0, pickup=False):
     tractors = lambda parts, lo, hi: {p[0] for p in parts if p[0] and p[2] < hi and p[3] > lo}
     plate_of = lambda span: trailer_plates.get(span[0]) or span[1] or "?"
     refused, other_trailer, used = [], [], {}
+    by_day = by_day_orders(db)
     for order_id, (number, parts) in all_segments(db, exclude).items():
+        if (day_only or order_id in by_day) and tractors_of(parts) == tractors_of(segments):
+            continue
         for truck, driver, start, end in segments:
             for other in parts:
                 lo, hi = max(start, other[2]), min(end, other[3])
@@ -566,18 +655,23 @@ def saved_problems(db, order_id):
                       [(parse_time(s["done_at"] or s["planned_at"]), s["pick_trailer_id"], s["pick_trailer"])
                        for s in stops if s["kind"] == "Trailer swap"])
     return plan_problems(db, stored_segments({**order, "pickup_at": stamp(start), "available_at": stamp(end)}, stops),
-                         mine, order_id, pickup=bool(order.get("trailer_pickup")))
+                         mine, order_id, pickup=bool(order.get("trailer_pickup")), day_only=bool(order["day_only"]))
 
 
 def overlap_warning(db, order_id):
-    """What the office reads after saving an order: the trailers planned twice, then the other orders at the same time."""
-    trailers = saved_problems(db, order_id)[1]
-    rest = [number for number in order_overlaps(db, order_id) if not any(number in note for note in trailers)]
-    return " ".join([*trailers, *([f"Same tractor, driver or trailer at the same time as {', '.join(rest)}."] if rest else [])])
+    """What the office reads after saving an order: the drivers and trailers planned twice, then the other orders at
+    the same time."""
+    drivers, trailers = saved_problems(db, order_id)
+    notes = [*(note + "." for note in drivers), *trailers]
+    rest = [number for number in order_overlaps(db, order_id) if not any(number in note for note in notes)]
+    return " ".join([*notes, *([f"Same tractor, driver or trailer at the same time as {', '.join(rest)}."] if rest else [])])
 
 
 def refuse_moved_clashes(db, order, stops, start, end):
-    """An order moved (drag, new ETA, longer/shorter): a driver on two tractors refuses it, before anything is written."""
+    """An order with the driving-rules clock moved: a driver on two tractors refuses it, before anything is written.
+    The others only warn."""
+    if not uses_rules(order["plan"]):
+        return
     moved = {**order, "pickup_at": stamp(start), "available_at": stamp(end)}
     refuse_clashes(plan_problems(db, stored_segments(moved, stops), [], order["id"])[0], order["number"])
 
@@ -643,8 +737,9 @@ def change_trailer(db, data):
 def overlap_map(db):
     """Daily planning ⚠: {order_id: [numbers of the other orders using the same tractor, driver or trailer at the same
     time]} for every active order (shuttles included). Two trips both delivered are history: no ⚠."""
-    lanes = {}
+    lanes, tractors, by_day = {}, {}, by_day_orders(db)
     for order_id, (number, parts) in all_segments(db).items():
+        tractors[order_id] = tractors_of(parts)
         for truck, driver, start, end, *_ in parts:
             for key in (("truck", truck), ("driver", driver)):
                 if key[1]:
@@ -663,6 +758,8 @@ def overlap_map(db):
             for other in items[index + 1:]:
                 if other[0] >= end:
                     break
+                if (order_id in by_day or other[2] in by_day) and tractors.get(order_id) == tractors.get(other[2]):
+                    continue
                 if other[2] != order_id and other[1] > start and not (order_id in done and other[2] in done):
                     found.setdefault(order_id, set()).add(other[3])
                     found.setdefault(other[2], set()).add(number)
@@ -700,7 +797,7 @@ def all_segments(db, exclude=0):
     return result
 
 
-def conflicts(db, truck, driver, trailer, start, end, exclude=0, trailer_id=None, trailer_ids=(), segments=None):
+def conflicts(db, truck, driver, trailer, start, end, exclude=0, trailer_id=None, trailer_ids=(), segments=None, day_only=False):
     """Orders that already use the tractor, driver or trailer at that time. `segments` are this order's tractor parts
     [(truck_id, driver_id, start, end)] when it has a tractor change; the trailer is checked over the whole order."""
     found = []
@@ -708,7 +805,10 @@ def conflicts(db, truck, driver, trailer, start, end, exclude=0, trailer_id=None
     wanted = {value for value in (trailer_id, *trailer_ids) if value}
     plate = (trailer or "").casefold()
     spans = trailer_spans(db)
+    by_day = by_day_orders(db)
     for order_id, (number, parts) in all_segments(db, exclude).items():
+        if (day_only or order_id in by_day) and tractors_of(parts) == tractors_of(mine):
+            continue
         same = any(((t and t == other[0]) or (d and d == other[1])) and a < other[3] and b > other[2]
                    for t, d, a, b in mine for other in parts)
         same = same or any((tid in wanted or (plate and text_plate.casefold() == plate)) and start < b and end > a
@@ -740,8 +840,8 @@ def save_stops(db, order_id, stops, plan, tokens=None):
         drop, pick, material = stop.get("drop"), stop.get("pick"), stop.get("material")
         db.execute("""INSERT INTO order_stops (order_id, seq, kind, location_id, planned_at, planned_end_at,
                 handling_hours, leg_km, leg_hours, drop_trailer_id, drop_trailer, pick_trailer_id, pick_trailer,
-                material_id, material, weight_kg, truck_id, driver_id, driver_token, pickup_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                material_id, material, weight_kg, truck_id, driver_id, driver_token, pickup_at, day_only)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (order_id, seq, stop["kind"], stop["location"]["id"], times["start_at"], times["end_at"],
              stop["handling_hours"], stop["leg_km"], stop["leg_hours"],
              drop["id"] if drop else None, drop["plate"] if drop else "",
@@ -749,7 +849,8 @@ def save_stops(db, order_id, stops, plan, tokens=None):
              material["id"] if material else None, material_label(material) if material else "",
              stop.get("weight_kg"), (stop.get("truck") or {}).get("id"), (stop.get("driver") or {}).get("id"),
              (tokens or {}).get(seq) if stop["kind"] == "Tractor change" else None,
-             stop.get("pickup_at") if stop["kind"] == "Tractor change" else None))
+             stop.get("pickup_at") if stop["kind"] == "Tractor change" else None,
+             1 if plan.get("timing") == "manual" and stop.get("day_only") else 0))
 
 
 def repeat_pickup(db, order_id):
@@ -795,7 +896,8 @@ def create_order(db, data):
     collision = conflicts(db, truck["id"], driver["id"], "", pickup, parse_time(plan["available_at"]), data.get("id",0),
                           segments=segments)
     # A trailer planned twice never blocks the order: the office is warned after saving (overlap_warning).
-    refuse_clashes(plan_problems(db, segments, [], data.get("id", 0))[0])
+    if uses_rules(plan):
+        refuse_clashes(plan_problems(db, segments, [], data.get("id", 0))[0])
     # Manual times (freestyle planning by day): the next load may be planned before the previous one is unloaded;
     # the office sees a warning. Driving-rules orders stay strictly one after the other.
     if collision and uses_rules(plan):
@@ -819,6 +921,7 @@ def create_order(db, data):
               "loading_hours":lh,"unloading_hours":uh,"route_source":route["source"],
               "route_details":json.dumps(route),"notes":text(data,"notes",False,5000),
               "clock_input":json.dumps(initial),"plan":json.dumps(plan),
+              "day_only":1 if stops[0].get("day_only") else 0,
               "trailer_pickup":1 if data.get("trailer_pickup") in (True,1,"1","true","on") else 0,**price}
     if data.get("id"):
         existing = item(db,"orders",data["id"])
@@ -1016,11 +1119,12 @@ def assign_tractor(db, data):
     if stop.get("picked_up_at"):
         raise ValueError("The trailer was already picked up here. Undo the next stop's confirmation to change the tractor.")
     left = parse_time(stop["done_at"] or stop["planned_end_at"])
-    pickup = parse_time(data["pickup_at"]) if data.get("pickup_at") else left
-    if pickup < left:
-        raise ValueError("The pickup cannot be before the trailer is left there.")
+    wanted = data.get("pickup_at")
+    pickup = left if not wanted else at_hour(wanted, DAY_START) if only_day(wanted) else parse_time(wanted)
+    pickup = max(pickup, left)  # never before the trailer is left there
     begin_write(db)
     stop["pickup_at"] = stamp(pickup) if truck else None
+    warning = ""
     same_driver = stop.get("driver_id") == (driver["id"] if driver else None)
     stop.update(truck_id=truck["id"] if truck else None, driver_id=driver["id"] if driver else None)
     if truck or driver:
@@ -1028,7 +1132,7 @@ def assign_tractor(db, data):
         clash = conflicts(db, None, None, "", parse_time(order["pickup_at"]), parse_time(order["available_at"]),
                           order["id"], segments=part)
         if clash:
-            raise ValueError(f"{truck['plate'] if truck else driver['name']} is already on {', '.join(clash)} at that time.")
+            warning = f"{truck['plate'] if truck else driver['name']} is also on {', '.join(clash)} at that time."
     # Another driver gets a new link; the old one stops working.
     db.execute("UPDATE order_stops SET truck_id=?, driver_id=?, driver_token=?, pickup_at=? WHERE id=?",
                (stop["truck_id"], stop["driver_id"], stop.get("driver_token") if same_driver else None, stop["pickup_at"],
@@ -1040,13 +1144,13 @@ def assign_tractor(db, data):
         earliest = pickup + timedelta(hours=after[0]["leg_hours"] or 0)
         if earliest > parse_time(after[0]["planned_at"]):
             last = shift_stops(db, order, stops, after[0]["seq"], earliest)
-            moved = f"; delivery now {parse_time(last['planned_at']).astimezone(ZONE):%d.%m %H:%M}"
+            moved = f"; delivery now {parse_time(last['planned_at']).astimezone(ZONE):%d.%m}"
     place = item(db, "locations", stop["location_id"])["city"]
     if truck:
         remember_driver(db, truck["id"], stop["driver_id"], stop["pickup_at"] or stamp(pickup), order["id"])
     if not truck:
-        return {"message": f"No tractor chosen: the trailer waits in {place}."}
-    return {"message": f"{truck['plate']} takes the trailer in {place} on {pickup.astimezone(ZONE):%d.%m %H:%M}{moved}."}
+        return {"message": f"No tractor chosen: the trailer waits in {place}.", "warning": warning}
+    return {"message": f"{truck['plate']} takes the trailer in {place} on {pickup.astimezone(ZONE):%d.%m}{moved}.", "warning": warning}
 
 
 def relay_picked_up(db, data):
@@ -1064,9 +1168,7 @@ def relay_picked_up(db, data):
         raise ValueError("Choose the tractor that takes the trailer first.")
     if stop.get("picked_up_at"):
         raise ValueError("Already picked up.")
-    at = parse_time(data["at"]) if data.get("at") else datetime.now(UTC).replace(second=0, microsecond=0)
-    if at < parse_time(stop["done_at"]):
-        raise ValueError("The pickup cannot be before the trailer was parked.")
+    at = max(happened(data.get("at"), stop.get("pickup_at") or stop["done_at"]), parse_time(stop["done_at"]))
     begin_write(db)
     notes = pick_up_trailer(db, order, stops, stop, at)
     truck = item(db, "trucks", stop["truck_id"])
@@ -1095,7 +1197,8 @@ def shift_stops(db, order, stops, seq, new):
     plan = json.loads(order["plan"] or "{}")
     plan.update(arrival_at=last["planned_at"], unloading_at=last["planned_at"], available_at=last["planned_end_at"],
                 eta_updated_at=stamp(datetime.now(UTC)))
-    plan["stops"] = [{"arrival_at": s["planned_at"], "start_at": s["planned_at"], "end_at": s["planned_end_at"]} for s in stops]
+    plan["stops"] = [{"arrival_at": s["planned_at"], "start_at": s["planned_at"], "end_at": s["planned_end_at"],
+                      "day_only": bool(s["day_only"])} for s in stops]
     db.execute("UPDATE orders SET pickup_at=?, arrival_at=?, unloading_at=?, available_at=?, plan=? WHERE id=?",
                (first["planned_at"], last["planned_at"], last["planned_at"], last["planned_end_at"], json.dumps(plan), order["id"]))
     order.update(available_at=last["planned_end_at"], plan=json.dumps(plan))
@@ -1141,19 +1244,17 @@ def park_after_stop(db, data):
     confirm = stop["status"] == "Done"
     at = None
     if confirm:
-        at = parse_time(data["done_at"]) if data.get("done_at") else datetime.now(UTC).replace(second=0, microsecond=0)
-        if at < parse_time(stop["done_at"]):
-            raise ValueError("The parking time cannot be before the stop it follows.")
+        at = max(happened(data.get("done_at"), stop["done_at"]), parse_time(stop["done_at"]))
         left = at
     begin_write(db)
     # Make room for the new stop (seq is unique per order: shift through negative numbers).
     db.execute("UPDATE order_stops SET seq=-(seq+1) WHERE order_id=? AND seq>?", (order["id"], seq))
     db.execute("UPDATE order_stops SET seq=-seq WHERE order_id=? AND seq<0", (order["id"],))
     db.execute("""INSERT INTO order_stops (order_id, seq, kind, location_id, planned_at, planned_end_at, handling_hours,
-            leg_km, leg_hours, status, done_at, driver_done_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            leg_km, leg_hours, status, done_at, driver_done_at, day_only) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                (order["id"], seq + 1, "Tractor change", place["id"], stamp(left), stamp(left + timedelta(minutes=15)),
                 0.25, to_park[0], to_park[1], "Done" if confirm else "Planned", stamp(at) if at else None,
-                stamp(at) if at else None))
+                stamp(at) if at else None, stop["day_only"]))
     if from_park:
         db.execute("UPDATE order_stops SET leg_km=?, leg_hours=? WHERE order_id=? AND seq=?",
                    (from_park[0], from_park[1], order["id"], seq + 2))
@@ -1190,6 +1291,20 @@ def tractor_km(order, stops, route=None):
     return result
 
 
+def happened(value, planned):
+    """When something confirmed by the office happened: now (no value, or today's day), an hour, or another day at the
+    planned hour."""
+    if not value:
+        return datetime.now(UTC).replace(second=0, microsecond=0)
+    if not only_day(value):
+        return parse_time(value)
+    now = now_utc().replace(second=0, microsecond=0)
+    day = date.fromisoformat(value)
+    if day > local_day(now):
+        raise ValueError("The confirmation day cannot be in the future.")
+    return min(at_hour(value, parse_time(planned)), now) if day < local_day(now) else now
+
+
 def set_stop_status(db, data):
     """Confirm (or undo) one stop. Stops are confirmed in order; the last unloading completes the order."""
     order = item(db, "orders", data.get("order_id"))
@@ -1213,10 +1328,9 @@ def set_stop_status(db, data):
             first = pending[0]
             raise ValueError(f"Confirm stop {first['seq']} ({first['kind'].lower()}, "
                              f"{item(db, 'locations', first['location_id'])['city']}) first.")
-        at = parse_time(data["done_at"]) if data.get("done_at") else datetime.now(UTC).replace(second=0, microsecond=0)
-        earlier = [parse_time(s["done_at"]) for s in stops if s["seq"] < seq and s["done_at"]]
-        if earlier and at < max(earlier):
-            raise ValueError("The confirmation time cannot be before the previous stop.")
+        at = happened(data.get("done_at"), stop["planned_at"])
+        # Never before the previous stop: an hour that does not fit becomes that stop's.
+        at = max([at, *(parse_time(s["done_at"]) for s in stops if s["seq"] < seq and s["done_at"])])
         if at > now_utc() + timedelta(minutes=15):
             raise ValueError("The confirmation time cannot be in the future (at most 15 minutes from now).")
         if seq == 1 and order["trailer_id"] and data.get("check_trailer"):
@@ -1313,7 +1427,7 @@ def set_stop_status(db, data):
         ended = {**order, "available_at": available}
         clash = conflicts(db, order["truck_id"], order["driver_id"], order["trailer"], parse_time(order["pickup_at"]),
                           parse_time(available), order["id"], trailer_id=order["trailer_id"],
-                          segments=stored_segments(ended, stops))
+                          segments=stored_segments(ended, stops), day_only=order["day_only"])
         if clash:
             warning = f"The confirmed delivery overlaps with {', '.join(clash)}. Check the next order."
     warning = " ".join([*dict.fromkeys(notes), *([warning] if warning else [])])
@@ -1348,7 +1462,7 @@ def order_overlaps(db, order_id):
     return conflicts(db, order["truck_id"], order["driver_id"], order["trailer"], parse_time(order["pickup_at"]),
                      parse_time(order["available_at"]), order["id"], trailer_id=order["trailer_id"],
                      trailer_ids=[s["pick_trailer_id"] for s in stops if s["pick_trailer_id"]],
-                     segments=stored_segments(order, stops))
+                     segments=stored_segments(order, stops), day_only=order["day_only"])
 
 
 def set_card_order(db, data):
@@ -1429,14 +1543,15 @@ def retime_completed(db, order, stops, minutes, stretch):
     plan = json.loads(order["plan"] or "{}")
     plan.update(arrival_at=last["planned_at"], unloading_at=last["planned_at"], available_at=at(order["available_at"]),
                 eta_updated_at=stamp(datetime.now(UTC)))
-    plan["stops"] = [{"arrival_at": s["planned_at"], "start_at": s["planned_at"], "end_at": s["planned_end_at"]} for s in stops]
+    plan["stops"] = [{"arrival_at": s["planned_at"], "start_at": s["planned_at"], "end_at": s["planned_end_at"],
+                      "day_only": bool(s["day_only"])} for s in stops]
     values = (at(order["pickup_at"]), last["planned_at"], last["planned_at"], at(order["available_at"]),
               at(order["delivered_at"]), json.dumps(plan), order["id"])
     db.execute("UPDATE orders SET pickup_at=?, arrival_at=?, unloading_at=?, available_at=?, delivered_at=?, plan=? WHERE id=?", values)
     moved = {**order, "pickup_at": values[0], "available_at": values[3]}
     clash = conflicts(db, order["truck_id"], order["driver_id"], order["trailer"], parse_time(values[0]), parse_time(values[3]),
                       order["id"], trailer_id=order["trailer_id"], trailer_ids=[s["pick_trailer_id"] for s in stops if s["pick_trailer_id"]],
-                      segments=stored_segments(moved, stops))
+                      segments=stored_segments(moved, stops), day_only=order["day_only"])
     day = parse_time(values[4] or last["planned_at"]).astimezone(ZONE)
     what = ("longer" if minutes > 0 else "shorter") if stretch else "moved"
     return {"message": f"{order['number']}: {what}, delivered on {day:%d.%m} (the driver's confirmed times changed too).",
@@ -1469,7 +1584,8 @@ def stretch_order(db, order, stops, minutes):
     plan = json.loads(order["plan"] or "{}")
     plan.update(arrival_at=last["planned_at"], unloading_at=last["planned_at"], available_at=last["planned_end_at"],
                 eta_updated_at=stamp(datetime.now(UTC)))
-    plan["stops"] = [{"arrival_at": s["planned_at"], "start_at": s["planned_at"], "end_at": s["planned_end_at"]} for s in stops]
+    plan["stops"] = [{"arrival_at": s["planned_at"], "start_at": s["planned_at"], "end_at": s["planned_end_at"],
+                      "day_only": bool(s["day_only"])} for s in stops]
     db.execute("UPDATE orders SET pickup_at=?, arrival_at=?, unloading_at=?, available_at=?, loading_hours=?, unloading_hours=?, "
                "plan=? WHERE id=?", (first["planned_at"], last["planned_at"], last["planned_at"], last["planned_end_at"],
                                      first["handling_hours"], last["handling_hours"], json.dumps(plan), order["id"]))
@@ -1477,7 +1593,7 @@ def stretch_order(db, order, stops, minutes):
     clash = conflicts(db, order["truck_id"], order["driver_id"], order["trailer"], parse_time(first["planned_at"]),
                       parse_time(last["planned_end_at"]), order["id"], trailer_id=order["trailer_id"],
                       trailer_ids=[s["pick_trailer_id"] for s in stops if s["pick_trailer_id"]],
-                      segments=stored_segments(moved, stops))
+                      segments=stored_segments(moved, stops), day_only=order["day_only"])
     return {"message": f"{order['number']}: {'longer' if minutes > 0 else 'shorter'}, delivery on {parse_time(last['planned_at']).astimezone(ZONE):%d.%m}.",
             "warning": ("Now overlaps with " + ", ".join(clash) + ". Check the next order.") if clash else ""}
 
@@ -1500,10 +1616,14 @@ def update_stop_eta(db, data, refuse=True):
     if stop["status"] == "Done":
         raise ValueError("This stop is already confirmed; undo the confirmation to change its time.")
     begin_write(db)
-    new = parse_time(data.get("planned_at"))
-    done_times = [parse_time(s["done_at"]) for s in stops if s["seq"] < seq and s["done_at"]]
-    if done_times and new < max(done_times):
-        raise ValueError("The new arrival cannot be before the previous confirmed stop.")
+    wanted = data.get("planned_at")
+    new = at_hour(wanted, parse_time(stop["planned_at"])) if only_day(wanted) else parse_time(wanted)
+    # Never before the previous stop (its confirmation, or its plan when only the day is known).
+    new = max([new, *(parse_time(s["done_at"]) for s in stops if s["seq"] < seq and s["done_at"]),
+               *(parse_time(s["planned_end_at"]) for s in stops if s["seq"] == seq - 1 and s["status"] != "Done"
+                 and (only_day(wanted) or local_day(new) < local_day(parse_time(s["planned_at"]))))])
+    if only_day(wanted) or data.get("fixed"):
+        stop["day_only"] = 1 if only_day(wanted) else 0
     delta = new - parse_time(stop["planned_at"])
     for s in stops:
         if s["seq"] >= seq and s["status"] != "Done":
@@ -1513,24 +1633,27 @@ def update_stop_eta(db, data, refuse=True):
         refuse_moved_clashes(db, order, stops, parse_time(stops[0]["planned_at"]), parse_time(stops[-1]["planned_end_at"]))
     for s in stops:
         if s["seq"] >= seq and s["status"] != "Done":
-            db.execute("UPDATE order_stops SET planned_at=?, planned_end_at=? WHERE id=?",
-                       (s["planned_at"], s["planned_end_at"], s["id"]))
+            db.execute("UPDATE order_stops SET planned_at=?, planned_end_at=?, day_only=? WHERE id=?",
+                       (s["planned_at"], s["planned_end_at"], s["day_only"], s["id"]))
     first, last = stops[0], stops[-1]
     plan = json.loads(order["plan"] or "{}")
     plan.update(arrival_at=last["planned_at"], unloading_at=last["planned_at"], available_at=last["planned_end_at"],
                 eta_updated_at=stamp(datetime.now(UTC)))
-    plan["stops"] = [{"arrival_at": s["planned_at"], "start_at": s["planned_at"], "end_at": s["planned_end_at"]} for s in stops]
-    db.execute("UPDATE orders SET pickup_at=?, arrival_at=?, unloading_at=?, available_at=?, plan=? WHERE id=?",
-               (first["planned_at"], last["planned_at"], last["planned_at"], last["planned_end_at"], json.dumps(plan), order["id"]))
+    plan["stops"] = [{"arrival_at": s["planned_at"], "start_at": s["planned_at"], "end_at": s["planned_end_at"],
+                      "day_only": bool(s["day_only"])} for s in stops]
+    db.execute("UPDATE orders SET pickup_at=?, arrival_at=?, unloading_at=?, available_at=?, day_only=?, plan=? WHERE id=?",
+               (first["planned_at"], last["planned_at"], last["planned_at"], last["planned_end_at"], first["day_only"],
+                json.dumps(plan), order["id"]))
     place = item(db, "locations", stop["location_id"])["city"]
-    message = f"New ETA in {place}: {stop['planned_at'][11:16]}"
+    when = lambda s: f"{s['planned_at'][8:10]}.{s['planned_at'][5:7]}" + ("" if s["day_only"] else f" {s['planned_at'][11:16]}")
+    message = f"New ETA in {place}: {when(stop) if stop['day_only'] else stop['planned_at'][11:16]}"
     if stop is not last:
-        message += f"; delivery now {last['planned_at'][8:10]}.{last['planned_at'][5:7]} {last['planned_at'][11:16]}"
+        message += f"; delivery now {when(last)}"
     moved = {**order, "pickup_at": first["planned_at"], "available_at": last["planned_end_at"]}
     clash = conflicts(db, order["truck_id"], order["driver_id"], order["trailer"], parse_time(first["planned_at"]),
                       parse_time(last["planned_end_at"]), order["id"], trailer_id=order["trailer_id"],
                       trailer_ids=[s["pick_trailer_id"] for s in stops if s["pick_trailer_id"]],
-                      segments=stored_segments(moved, stops))
+                      segments=stored_segments(moved, stops), day_only=order["day_only"])
     return {"message": message + ".", "warning": ("Now overlaps with " + ", ".join(clash) + ". Check the next order.") if clash else ""}
 
 
@@ -1543,7 +1666,8 @@ def clock_fields(clock):
 
 def carry_clock(db,data):
     driver = identity(data.get("driver_id"))
-    at = parse_time(data.get("pickup_at"))
+    wanted = data.get("pickup_at")
+    at = auto_pickup(db, identity(data.get("truck_id")), wanted, int(data.get("id") or 0)) if only_day(wanted) else parse_time(wanted)
     all_orders = rows(db,"orders")
     previous = [o for o in all_orders if o["driver_id"]==driver and o["status"]!="Cancelled" and o["id"]!=data.get("id") and parse_time(o["available_at"])<=at]
     if not previous:

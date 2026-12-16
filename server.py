@@ -201,7 +201,7 @@ class Handler(BaseHTTPRequestHandler):
         photo_seq = int(query["photo"]) if query.get("photo", "").isdigit() else None
         if query.get("eta") and not message and not error:
             upcoming = next((s for s in stops if s["status"] != "Done"), None)
-            message = driver.TEXT[lang]["eta_saved"] + (driver._when(upcoming["planned_at"], lang) if upcoming else "")
+            message = driver.TEXT[lang]["eta_saved"] + (driver._when(upcoming["planned_at"], lang, upcoming.get("day_only")) if upcoming else "")
         confirm = int(query["c"]) if query.get("c", "").isdigit() else None
         if confirm and stop_changed(stops, confirm, query.get("k")):
             confirm, error = None, error or driver.TEXT[lang]["changed"]  # the office changed the trip since the page was opened

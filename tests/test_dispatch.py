@@ -889,7 +889,7 @@ class DispatchTests(unittest.TestCase):
             *_, route, plan = build_plan(db, self.manual_payload(pickup_at="2030-01-07T14:00", driving_hours=5, unloading_arrive_at=""))
             self.assertEqual((stop(plan)["arrival_at"][:16], stop(plan)["start_at"][:16]), ("2030-01-07T20:45", "2030-01-08T08:00"))
             self.assertTrue(stop(plan)["next_day"] and stop(plan)["estimated"])
-            self.assertTrue(any("after closing" in note for note in route["notices"]))
+            self.assertTrue(any("does not fit on the same day" in note for note in route["notices"]))
             # A time typed by the dispatcher is kept, but the unloading is the next morning.
             *_, plan = build_plan(db, self.manual_payload(unloading_arrive_at="2030-01-08T18:45"))
             self.assertEqual(stop(plan)["start_at"][:16], "2030-01-09T08:00")
@@ -903,8 +903,8 @@ class DispatchTests(unittest.TestCase):
             # Driving-rules estimate: the night wait at the closed place counts as the daily rest.
             *_, plan = build_plan(db, {**self.payload, "pickup_at": "2030-01-07T14:00", "driving_hours": 5})
             self.assertEqual(stop(plan)["start_at"][:16], "2030-01-08T08:00")
-            with self.assertRaises(ValueError):  # nothing to estimate from
-                build_plan(db, self.manual_payload(unloading_arrive_at=""))
+            # Nothing to estimate from: the calculated km between the two places.
+            self.assertTrue(stop(build_plan(db, self.manual_payload(unloading_arrive_at=""))[-1])["estimated"])
 
     def test_next_trip_can_be_planned_before_delivery_with_empty_distance(self):
         # The form sends an empty distance and no driving hours when times are manual.
@@ -984,8 +984,6 @@ class DispatchTests(unittest.TestCase):
         with connect(self.database) as db:
             with self.assertRaisesRegex(ValueError,"before the final unloading"):
                 app.park_after_stop(db,{"order_id":order,"seq":2})
-            with self.assertRaisesRegex(ValueError,"before the stop"):
-                app.park_after_stop(db,{"order_id":order,"seq":1,"location_id":base,"done_at":"2030-01-07T08:30"})
         with connect(self.database) as db:
             result = app.park_after_stop(db,{"order_id":order,"seq":1,"location_id":base,"done_at":"2030-01-07T15:00"})
             self.assertIn("parked in Base",result["message"])
@@ -1137,8 +1135,7 @@ class DispatchTests(unittest.TestCase):
             self.assertIsNone(app.item(db,"trailers",own)["parked_location_id"])
             # Tractor chosen later (or changed) while the order is on its way; the new driver gets a new link.
             # The tractor that left it may take it again, when it is free (here it has another order then).
-            with self.assertRaisesRegex(ValueError,"TEST-001 is already on"):
-                app.assign_tractor(db,{"order_id":order,"seq":2,"truck_id":self.truck})
+            self.assertIn("TEST-001 is also on",app.assign_tractor(db,{"order_id":order,"seq":2,"truck_id":self.truck})["warning"])
             app.assign_tractor(db,{"order_id":order,"seq":2,"truck_id":third})
             stop = app.order_stop_rows(db,order)[1]
             self.assertEqual((stop["truck_id"],stop["driver_id"],stop["driver_token"]),(third,None,None))
@@ -1204,11 +1201,74 @@ class DispatchTests(unittest.TestCase):
 
     def test_manual_times_validation(self):
         with connect(self.database) as db:
-            with self.assertRaisesRegex(ValueError,"planned arrival"):
-                app.create_order(db,self.manual_payload(unloading_arrive_at=""))
+            # No arrival and no km: still saved, with the day calculated from the km between the two places.
+            order = app.item(db,"orders",app.create_order(db,self.manual_payload(unloading_arrive_at="")))
+            self.assertGreater(order["unloading_at"],order["pickup_at"])
         with connect(self.database) as db:
-            with self.assertRaisesRegex(ValueError,"cannot be before the previous stop"):
-                app.create_order(db,self.manual_payload(unloading_arrive_at="2030-01-07T08:30"))
+            # An hour before the loading ends moves after it, and the office reads it.
+            from orders import build_plan
+            *_, route, plan = build_plan(db,self.manual_payload(unloading_arrive_at="2030-01-07T08:30"))
+            self.assertEqual(plan["unloading_at"],plan["stops"][0]["end_at"])
+            self.assertTrue(any("before the previous" in note for note in route["notices"]))
+
+    def test_planning_by_day_sets_the_hours(self):
+        day = lambda d, **extra: self.manual_payload(**{"pickup_at":d,"unloading_arrive_at":"","distance_km":60,"driving_hours":1,**extra})
+        with connect(self.database) as db:
+            ids = [app.create_order(db,day("2030-01-07")) for _ in range(12)]
+            orders = [app.item(db,"orders",i) for i in ids]
+            self.assertEqual(orders[0]["pickup_at"][:16],"2030-01-07T08:00")
+            # One after the other, always on the chosen day, in the order they were made, with no warning.
+            self.assertEqual({o["pickup_at"][:10] for o in orders},{"2030-01-07"})
+            starts = [o["pickup_at"] for o in orders]
+            self.assertEqual(starts,sorted(set(starts)))
+            self.assertEqual(orders[1]["pickup_at"],orders[0]["available_at"])
+            self.assertTrue(all(o["day_only"]==1 for o in orders))
+            self.assertEqual([app.overlap_warning(db,i) for i in ids],[""]*12)
+            from orders import overlap_map
+            self.assertFalse(any(overlap_map(db).values()))
+            # What does not fit in the day is unloaded on the next one.
+            self.assertEqual(orders[-1]["unloading_at"][:10],"2030-01-08")
+            # Edited on the same day: it keeps its place.
+            app.create_order(db,day("2030-01-07",id=ids[1],version=orders[1]["version"]) if "version" in orders[1] else day("2030-01-07",id=ids[1]))
+            self.assertEqual(app.item(db,"orders",ids[1])["pickup_at"],orders[1]["pickup_at"])
+
+    def test_chosen_unloading_day_is_kept(self):
+        with connect(self.database) as db:
+            base = dict(pickup_at="2030-01-07",distance_km=60,driving_hours=1)
+            late = app.item(db,"orders",app.create_order(db,self.manual_payload(**base,unloading_arrive_at="2030-01-09")))
+            self.assertEqual(late["unloading_at"][:16],"2030-01-09T08:00")
+            same = app.item(db,"orders",app.create_order(db,self.manual_payload(**{**base,"driving_hours":14},unloading_arrive_at="2030-01-07")))
+            self.assertEqual(same["unloading_at"][:10],"2030-01-07")  # the day of the office, not the calculated one
+            # A sunday chosen by the office stays too; a day before the loading is calculated again.
+            sunday = app.item(db,"orders",app.create_order(db,self.manual_payload(**base,unloading_arrive_at="2030-01-13")))
+            self.assertEqual(sunday["unloading_at"][:10],"2030-01-13")
+            wrong = app.item(db,"orders",app.create_order(db,self.manual_payload(**base,unloading_arrive_at="2030-01-04")))
+            self.assertGreaterEqual(wrong["unloading_at"],wrong["pickup_at"])
+            # An appointment keeps its hour.
+            fixed = app.create_order(db,self.manual_payload(**base,unloading_arrive_at="2030-01-08T10:30"))
+            self.assertEqual([(s["planned_at"][:16],s["day_only"]) for s in app.order_stop_rows(db,fixed)][1],("2030-01-08T10:30",0))
+
+    def test_confirming_never_refuses_for_the_hour(self):
+        with connect(self.database) as db:
+            order = app.create_order(db,self.manual_payload(pickup_at="2026-01-07",unloading_arrive_at="2026-01-08",distance_km=60,driving_hours=1))
+            app.set_stop_status(db,{"order_id":order,"seq":1,"done_at":"2026-01-08"})
+            first = app.order_stop_rows(db,order)[0]["done_at"]
+            self.assertEqual(first[:16],"2026-01-08T08:00")
+            app.set_stop_status(db,{"order_id":order,"seq":2,"done_at":"2026-01-07"})  # before the loading: the same time
+            self.assertEqual(app.item(db,"orders",order)["delivered_at"],first)
+        with connect(self.database) as db:
+            order = app.create_order(db,self.manual_payload(pickup_at="2030-01-07",unloading_arrive_at="",distance_km=60,driving_hours=1))
+            with self.assertRaisesRegex(ValueError,"future"):
+                app.set_stop_status(db,{"order_id":order,"seq":1,"done_at":"2032-01-07"})
+            # A new day keeps the hour; an hour typed for an appointment is kept and shown.
+            app.update_stop_eta(db,{"order_id":order,"seq":1,"planned_at":"2030-01-09"})
+            self.assertEqual([(s["planned_at"][:10],s["day_only"]) for s in app.order_stop_rows(db,order)],[("2030-01-09",1)]*2)
+            app.update_stop_eta(db,{"order_id":order,"seq":2,"planned_at":"2030-01-10T11:00","fixed":True})
+            self.assertEqual([s["day_only"] for s in app.order_stop_rows(db,order)],[1,0])
+            # An hour on a day before the loading: right after it.
+            app.update_stop_eta(db,{"order_id":order,"seq":2,"planned_at":"2030-01-08T11:00","fixed":True})
+            stops = app.order_stop_rows(db,order)
+            self.assertEqual(stops[1]["planned_at"],stops[0]["planned_end_at"])
 
     def test_update_eta_moves_later_stops(self):
         with connect(self.database) as db:
@@ -1229,8 +1289,10 @@ class DispatchTests(unittest.TestCase):
         with connect(self.database) as db:
             with self.assertRaisesRegex(ValueError,"already confirmed"):
                 app.update_stop_eta(db,{"order_id":order_id,"seq":1,"planned_at":"2030-01-07T09:00"})
-            with self.assertRaisesRegex(ValueError,"before the previous confirmed"):
-                app.update_stop_eta(db,{"order_id":order_id,"seq":2,"planned_at":"2030-01-07T08:00"})
+            # Before the previous confirmed stop: that stop's time.
+            app.update_stop_eta(db,{"order_id":order_id,"seq":2,"planned_at":"2030-01-07T07:00"})
+            stops = app.order_stop_rows(db,order_id)
+            self.assertEqual(app.parse_time(stops[1]["planned_at"]),app.parse_time(stops[0]["done_at"]))
 
     def test_empty_leg_km_between_two_places_is_filled(self):
         with connect(self.database) as db:
@@ -1289,8 +1351,6 @@ class DispatchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"Only the last confirmed stop"):
                 app.set_stop_status(db,{"order_id":order_id,"seq":2,"done":False})
             app.set_stop_status(db,{"order_id":order_id,"seq":2,"done_at":"2030-01-07T14:00"})
-            with self.assertRaisesRegex(ValueError,"cannot be before the previous stop"):
-                app.set_stop_status(db,{"order_id":order_id,"seq":3,"done_at":"2030-01-07T13:00"})
             result = app.set_stop_status(db,{"order_id":order_id,"seq":3,"done_at":"2030-01-07T19:30"})
             order = app.item(db,"orders",order_id)
             self.assertEqual((result["status"],order["status"],order["delivered_at"]),("Completed","Completed","2030-01-07T19:30+01:00"))

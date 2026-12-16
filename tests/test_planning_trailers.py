@@ -86,29 +86,22 @@ class PlanningTrailerTests(unittest.TestCase):
         self.assertIsNone(self.trailer("R9025BDR")["parked_location_id"])
         self.assertEqual(app.item(self.db, "orders", older)["status"], "In transit")  # the confirmation itself went through
 
-    def test_impossible_overlaps_are_refused_shuttles_only_warned(self):
+    def test_impossible_overlaps_are_only_warned(self):
         first = self.order(self.mkn, "Dan", "R9025BDR", "Client A", "Client B", "2030-04-01T08:00", "2030-04-01T12:00")
-        with self.assertRaisesRegex(ValueError, f"Dan drives 1812MKN on {self.number(first)} at that time"):
-            self.order(self.aaa, "Dan", "X2", "Barbera", "Client C", "2030-04-01T09:00", "2030-04-01T11:00")
+        twice = self.order(self.aaa, "Dan", "X2", "Barbera", "Client C", "2030-04-01T09:00", "2030-04-01T11:00")
+        self.assertIn(f"Dan drives 1812MKN on {self.number(first)} at that time", orders.overlap_warning(self.db, twice))
+        self.db.execute("UPDATE orders SET status='Cancelled' WHERE id=?", (twice,))
         # A local shuttle (same tractor, same trailer, planned in parallel): saved, with the overlap shown.
         shuttle = self.order(self.mkn, "Dan", "R9025BDR", "Barbera", "Client C", "2030-04-01T09:00", "2030-04-01T11:00")
         self.assertEqual(orders.order_overlaps(self.db, shuttle), [self.number(first)])
         self.assertEqual(orders.saved_problems(self.db, shuttle), ([], []))
-        # Drag and new ETA: a driver on two tractors is refused before anything changes.
+        # Drag and new ETA: a driver on two tractors only warns.
         other = self.order(self.aaa, "Ion", "X2", "Barbera", "Client C", "2030-04-02T08:00", "2030-04-02T12:00")
         later = self.order(self.mkn, "Dan", "X2", "Barbera", "Client C", "2030-04-03T08:00", "2030-04-03T12:00")
         self.db.execute("UPDATE orders SET driver_id=? WHERE id=?", (self.D["Ion"], later))
-        with self.assertRaisesRegex(ValueError, f"Ion drives 2000AAA on {self.number(other)}"):
-            orders.move_order(self.db, {"order_id": later, "minutes": -24 * 60})
-        with self.assertRaisesRegex(ValueError, f"Ion drives 1812MKN on {self.number(later)}"):
-            orders.update_stop_eta(self.db, {"order_id": other, "seq": 1, "planned_at": "2030-04-03T09:00"})
-        busy = self.order(self.aaa, "Ion", "E0309F", "Barbera", "Client C", "2030-04-04T08:00", "2030-04-04T12:00")
-        with self.assertRaisesRegex(ValueError, f"Ion drives 2000AAA on {self.number(busy)}"):
-            orders.move_order(self.db, {"order_id": later, "minutes": 24 * 60, "end": True})  # longer, into the next trip
-        self.assertEqual(app.item(self.db, "orders", later)["pickup_at"][:16], "2030-04-03T08:00")
-        self.assertEqual(app.item(self.db, "orders", other)["pickup_at"][:16], "2030-04-02T08:00")
-        # A driver's own delay report is a fact: saved, with only the warning.
-        self.assertIn("overlaps", orders.update_stop_eta(self.db, {"order_id": other, "seq": 1, "planned_at": "2030-04-03T09:00"},
+        self.assertIn(self.number(other), orders.move_order(self.db, {"order_id": later, "minutes": -24 * 60})["warning"])
+        self.assertEqual(app.item(self.db, "orders", later)["pickup_at"][:16], "2030-04-02T08:00")
+        self.assertIn("overlaps", orders.update_stop_eta(self.db, {"order_id": other, "seq": 1, "planned_at": "2030-04-02T09:00"},
                                                          refuse=False)["warning"])
 
     def test_trailer_busy_until_its_swap_and_while_it_waits_for_the_next_tractor(self):
