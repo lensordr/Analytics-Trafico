@@ -64,8 +64,19 @@ function tariffDraft(form){const draft=formObject(form);for(const key of Object.
 function newTariffPlace(form,slot,typed){const picker=form.querySelector(`[data-search-select="${slot}"]`),row=picker.closest('[data-tariff-via]'),rows=[...form.querySelectorAll('[data-tariff-via]')];
   const names={};for(const name of ['client_id','from_id','to_id']){const p=form.querySelector(`[data-search-select="${name}"]`),text=p.querySelector('.search-select-input').value.trim();if(name!==slot&&text&&!searchHidden(p).value)names[name]=text;}
   const unloading=slot==='to_id'||row?.dataset.kind==='Unloading';
-  openMaster('locations',null,{tariff:{draft:tariffDraft(form),slot,stop:rows.indexOf(row),names,order:form._returnTo},prefill:newPlace(unloading?'unloading_id':'',typed??(searchHidden(picker).value?'':picker.querySelector('.search-select-input').value.trim()))});}
-function backToTariff({draft,slot,stop,names,order},id){if(stop>=0){const via=JSON.parse(draft.via);via[stop].location_id=id;draft={...draft,via:JSON.stringify(via)};}else draft={...draft,[slot]:id};
+  typed??=searchHidden(picker).value?'':picker.querySelector('.search-select-input').value.trim();
+  const back={draft:tariffDraft(form),slot,stop:rows.indexOf(row),names,typed,order:form._returnTo},prefill=newPlace(unloading?'unloading_id':'',typed);
+  if(slot==='client_id')openMaster('locations',null,{tariff:back,prefill});else openRoutePlace(back,prefill,unloading);}
+// Only the place where the truck loads or unloads: the client of the tariff stays who pays.
+function openRoutePlace(back,prefill,unloading){const client=getLocation(back.draft.client_id),what=unloading?'unloading':'loading';
+  showModal(`New ${what} place`,`<form id="master-form" data-type="locations">${errorBox}<input type="hidden" name="kind" value="${esc(prefill.kind)}"><input type="hidden" name="geo_label" value="">
+  ${notice(`Only the place where the truck ${unloading?'unloads':'loads'}.${client?` The client stays <strong>${esc(client.company)}</strong>.`:''}`)}
+  <div class="form-grid">${field(`Name of the ${what} place (optional)`,'company',prefill.company||'','text','maxlength="200" placeholder="Who is there, e.g. the factory"','Not the client who pays. Empty = the name of the city.')}${field('City','city','','text','required maxlength="200"')}${field('Postal code','postal_code','','text','required maxlength="200"')}${field('Country','country','Spain','text','required maxlength="200"')}
+  <div class="span-2">${field('Street address (optional)','address','','text','maxlength="200"')}<button class="btn small" type="button" data-action="geocode" ${state.here_configured?'':'disabled'}>⌖ Find address with HERE</button></div><div class="geocode-results span-2" id="geocode-results"></div>
+  <div class="span-2">${field('Paste coordinates from Google Maps (optional)','coords_paste','','text','autocomplete="off" placeholder="e.g. 41.4739, 2.0749"')}<p class="subtitle" id="coords-paste-result"></p></div><input type="hidden" name="lat" value=""><input type="hidden" name="lon" value=""></div>
+  <div class="form-actions"><button type="button" class="btn" data-action="back-to-tariff">← Back to the tariff</button><button class="btn primary" type="submit">Save place</button></div></form>`,'TARIFFS');
+  $('#master-form')._returnTo={tariff:back,prefill};}
+function backToTariff({draft,slot,stop,names,typed,order},id){if(!id){if(stop<0&&typed)names={...names,[slot]:typed};}else if(stop>=0){const via=JSON.parse(draft.via);via[stop].location_id=id;draft={...draft,via:JSON.stringify(via)};}else draft={...draft,[slot]:id};
   openTariff(draft.id||null,draft);const form=$('#tariff-form');form._returnTo=order;
   // Names typed but not chosen yet stay typed.
   for(const [name,text] of Object.entries(names)){const picker=form.querySelector(`[data-search-select="${name}"]`),input=picker.querySelector('.search-select-input');input.value=text;input.dispatchEvent(new Event('input',{bubbles:true}));searchSelectOpen(picker,false);}}
