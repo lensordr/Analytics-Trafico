@@ -267,7 +267,7 @@ def _driver_rows(db, month, work, penalties):
     social, profiles = social_costs(db, month), pay.profiles(db)
     names = {r["id"]: r["name"] for r in db.execute("SELECT id, name FROM drivers")}
     usual = {r["driver_id"]: r["id"] for r in db.execute("SELECT id, driver_id FROM trucks WHERE driver_id IS NOT NULL AND archived_at IS NULL")}
-    closed = {r["driver_id"]: r for r in db.execute("SELECT driver_id, pay_type, pct, monthly_fixed FROM pay_settlements "
+    closed = {r["driver_id"]: r for r in db.execute("SELECT driver_id, pay_type, pct, monthly_fixed, extras FROM pay_settlements "
                                                     "WHERE status='Closed' AND month=?", (month,))}
     index, rows, staff = _index_pct(db, work), [], set()
     groups = defaultdict(list)
@@ -286,6 +286,10 @@ def _driver_rows(db, month, work, penalties):
             due += sum(pay._net(penalties[part["order_id"]][0], pct) for part in parts
                        if part["first"] == 1 and part["order_id"] in penalties)
             due -= profile["monthly_fixed"] or 0
+        elif kind == "autonomo_int" and driver_id in closed and profile["extras"] is None:
+            due = total  # closed before its % came off every trip: the whole sum was recorded
+        elif kind == "autonomo_int":
+            due = sum(pay._net(part["amount"] or 0, pct) for part in parts)
         else:
             due = pay.pay_amount(kind, pct, 0, total)[0]
         costs = [("driver" if kind == "employee" else "carrier_pay", cents(due))]

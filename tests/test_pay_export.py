@@ -199,6 +199,25 @@ class LocalAutonomoPayTests(unittest.TestCase):
             self.assertEqual((record["pay"], record["lines"][0]["net"]), (round(184.10 - 1000, 2), 92.05))
             self.assertEqual(next(row for row in self.excel(db) if "Total a facturar" in row)[-1], round(184.10 - 1000, 2))
 
+    def test_autonomo_internacional_gets_every_trip_less_16_percent(self):
+        with connect(self.database) as db:
+            pay.save_profile(db, {"driver_id": self.driver, "pay_type": "autonomo_int", "pct": 16, "monthly_fixed": 1000})
+            first = self.trip(db, "07", 2116.8)
+            self.trip(db, "08", 2200)
+            billing.create_invoice(db, {"order_ids": [first], "vat_type": "es10", "index_pct": 10, "index_ids": [first],
+                                        "issue_date": "2030-01-31"})
+            group = self.group(db)
+            self.assertEqual(([l["net"] for l in group["lines"]], group["pay"], group["index"]), ([1778.11, 1848], 3626.11, []))
+            for closed in (False, True):
+                if closed:
+                    pay.close_month(db, {"month": "2030-01", "driver_id": self.driver})
+                rows = self.excel(db)
+                self.assertTrue(any("Total −16 %" in row for row in rows))
+                self.assertTrue(any("Autónomo internacional" in str(row[0]) for row in rows if row))
+                self.assertFalse(any("− Remolque (fijo mes)" in row for row in rows))
+                self.assertEqual(next(row for row in rows if "Total a facturar" in row)[-1], 3626.11)
+            self.assertEqual(pay.month_state(db, {"month": "2030-01"})["settlements"][0]["pay"], 3626.11)
+
     def test_indexacion_of_an_invoice_is_paid_less_the_percent(self):
         with connect(self.database) as db:
             first, second = self.trip(db, "07", 1000), self.trip(db, "08", 500)

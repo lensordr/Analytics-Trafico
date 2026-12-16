@@ -1,7 +1,7 @@
 """Driver pay: what each driver earns in a month from the trips they drove, by pay type.
 
 - Company driver: a % of what was invoiced for their trips (16% unless agreed otherwise).
-- Autónomo internacional: the route prices are already net (16% retained on each route): they get the sum.
+- Autónomo internacional: the client's price of each trip less a % (16%), taken off every trip.
 - Autónomo local: the sum less a % (8%) and a fixed monthly amount (1,000 € trailer).
 
 A trip counts for the driver of each tractor part (a trailer parked for another tractor splits it by loaded km). A trip
@@ -27,6 +27,8 @@ from tariffs import MIN_BILLED_KG, matching_tariff
 
 PAY_TYPES = {"employee": ("Company driver", 16.0, 0.0), "autonomo_int": ("Autónomo internacional", 16.0, 0.0),
              "autonomo_local": ("Autónomo local", 8.0, 1000.0)}
+# The % comes off every row (its "net"), not off the total.
+PER_ROW = ("autonomo_int", "autonomo_local")
 
 
 def _month_bounds(month):
@@ -78,7 +80,8 @@ def pay_amount(kind, pct, fixed, counted):
     if kind == "autonomo_local":
         kept = counted * pct / 100
         return round(counted - kept - fixed, 2), round(kept + fixed, 2)
-    return round(counted, 2), 0.0  # autónomo internacional: the route prices are already net
+    kept = counted * pct / 100  # autónomo internacional: no fixed amount
+    return round(counted - kept, 2), round(kept, 2)
 
 
 def _parts(db, month_end):
@@ -171,7 +174,7 @@ def _parts(db, month_end):
 
 
 def _net(amount, pct):
-    """An autónomo local's amount less its % (8 %), rounded to cents on its own: each trip, indexación and
+    """An autónomo's amount less its % (8 % local, 16 % internacional), rounded to cents on its own: each trip, indexación and
     penalizaciones row (as the office did it before the app: the % comes off every row, not off the total)."""
     return billing._money(amount * (100 - pct) / 100)
 
@@ -360,12 +363,12 @@ def month_state(db, data):
         group["estimated"] = [l["number"] for l in group["lines"] if l["estimated"] and l["pct"] > 0]
         # The fixed monthly amount only in a month where one of the driver's trips starts (a trip that only runs on
         # from last month does not take it a second time).
-        group["fixed_applied"] = group["monthly_fixed"] if group["driver_id"] in starts_here else 0.0
+        group["fixed_applied"] = group["monthly_fixed"] if group["driver_id"] in starts_here and group["pay_type"] != "autonomo_int" else 0.0
         # Only workshop jobs, no trip: nothing else is counted or deducted (no monthly fixed amount).
         group["pay"], group["deducted"] = (pay_amount(group["pay_type"], group["pct"], group["fixed_applied"], group["counted"])
                                           if group["lines"] else (0.0, 0.0))
         group["extras_amount"] = 0.0
-        if group["pay_type"] == "autonomo_local":
+        if group["pay_type"] in PER_ROW:
             # The % comes off each trip, indexación and penalizaciones row (rounded on each), then the fixed amount.
             for row in (*group["lines"], *group["index"], *group["penalties"]):
                 amount = row["counted"] if "counted" in row else row["amount"]
@@ -431,7 +434,7 @@ def close_month(db, data, user=""):
     if group["estimated"]:
         raise ValueError(f"Enter the weight of {', '.join(group['estimated'])} in Billing first (now estimated at 24 t).")
     lines = [line for line in group["lines"] if line["pct"] > 0]
-    local = group["pay_type"] == "autonomo_local"
+    local = group["pay_type"] in PER_ROW
     printed = [{k: line[k] for k in ("number", "oc", "plate", "from", "to", "start", "end", "km", "amount", "pct", "counted",
                                      "weight_kg", "estimated", "from_tariff", "basis")
                 + (("net", "share", "invoiced", "day", "material", "client", "rate", "manual", "trailer", "vat_pct")
@@ -541,12 +544,12 @@ def export_xlsx(db, data):
         rows.append(total + [("Total a facturar", "bold"), (round(pay, 2), "euro_bold")])
         grand += pay
 
-    def local_block(name, pct, fixed, lines, index, penalties, jobs, pay, note, pending=0):
-        """Autónomo local, as the office did it before the app: every row with its client amount and less the %."""
+    def local_block(name, kind, pct, fixed, lines, index, penalties, jobs, pay, note, pending=0):
+        """An autónomo, as the office did it before the app: every row with its client amount and less the %."""
         nonlocal grand
         es = lambda value: f"{value:g}".replace(".", ",")  # 14.9 → 14,9
         less = f"−{es(pct)} %"
-        rows.extend([[], [(f"Conductor: {name} · {PAY_TYPES['autonomo_local'][0]}", "bold"), "", "", "", "", note],
+        rows.extend([[], [(f"Conductor: {name} · {PAY_TYPES[kind][0]}", "bold"), "", "", "", "", note],
                      [(h, "head") for h in ("Orden de carga (OC)", "Fecha", "Tractora", "Remolque", "Origen", "Destino",
                                             "Material", "Tn", "€/t", f"€/t {less}", "Total", f"Total {less}", "IVA %",
                                             "Cliente", "Nota")]])
@@ -598,8 +601,8 @@ def export_xlsx(db, data):
         grand += pay
 
     for s in closed:
-        if s["pay_type"] == "autonomo_local" and s.get("extras") is not None:
-            local_block(s["name"], s["pct"], s["monthly_fixed"], s["lines"], s["extras"].get("index") or [],
+        if s["pay_type"] in PER_ROW and s.get("extras") is not None:
+            local_block(s["name"], s["pay_type"], s["pct"], s["monthly_fixed"], s["lines"], s["extras"].get("index") or [],
                         s["extras"].get("penalties") or [], s.get("workshop") or [], s["pay"],
                         f"Mes cerrado el {_es_day(s['closed_at'])}")
             continue
@@ -608,13 +611,13 @@ def export_xlsx(db, data):
     for g in open_groups:
         lines = [l for l in g["lines"] if l["pct"] > 0]
         note = "Pendiente de cerrar: puede cambiar" + (" · faltan precios o pesos" if g["missing"] or g["estimated"] else "")
-        if g["pay_type"] == "autonomo_local":
-            local_block(g["name"], g["pct"], g["fixed_applied"], lines, g["index"], g["penalties"], g["workshop"], g["pay"],
+        if g["pay_type"] in PER_ROW:
+            local_block(g["name"], g["pay_type"], g["pct"], g["fixed_applied"], lines, g["index"], g["penalties"], g["workshop"], g["pay"],
                         note, g["pending_penalties"])
             continue
         block(g["name"], g["pay_type"], g["pct"], g["fixed_applied"], lines, g["workshop"], g["counted"], g["pay"], note)
-    local = any(g["pay_type"] == "autonomo_local" for g in open_groups) or \
-        any(s["pay_type"] == "autonomo_local" and s.get("extras") is not None for s in closed)
+    local = any(g["pay_type"] in PER_ROW for g in open_groups) or \
+        any(s["pay_type"] in PER_ROW and s.get("extras") is not None for s in closed)
     rows.extend([[], [("", "")] * (10 if local else 11) + [(f"TOTAL {firm}", "bold"), (round(grand, 2), "euro_bold")]])
     safe = "".join(ch if ch.isascii() and ch.isalnum() else "-" for ch in firm).strip("-")[:40] or "firma"
     widths = (14, 11, 10, 10, 30, 30, 12, 7, 9, 9, 11, 11, 7, 26, 30) if local else (12, 12, 11, 9, 11, 11, 34, 34, 7, 9, 13, 9, 13, 26)

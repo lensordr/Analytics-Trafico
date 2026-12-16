@@ -662,7 +662,7 @@ class DispatchTests(unittest.TestCase):
             share = group["lines"][1]["pct"]
             self.assertEqual(group["lines"][0]["pct"],100)
             self.assertTrue(40 < share < 80, share)
-            self.assertEqual(group["pay"],round(1000+10*share,2))  # net route prices
+            self.assertEqual(group["pay"],round((1000+10*share)*0.84,2))  # less 16% on each trip
             pay.save_profile(db,{"driver_id":self.driver,"pay_type":"employee","pct":16})
             self.assertEqual(pay.month_state(db,{"month":"2030-01"})["drivers"][0]["pay"],round((1000+10*share)*0.16,2))
             pay.save_profile(db,{"driver_id":self.driver,"pay_type":"autonomo_local"})
