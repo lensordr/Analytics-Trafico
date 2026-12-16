@@ -413,3 +413,5 @@ tr.soon .service-bar{color:#f59e0b}tr.overdue .service-bar{color:#d92d20}
 /* A day, and an optional fixed hour (order form, change day). */
 .day-hour-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.day-hour-row>input[type=date]{flex:1 1 130px;width:auto;min-width:0}.day-hour-time{display:flex;gap:4px;align-items:center}.day-hour-time input{width:100px}
 .eta-edit .day-hour{text-align:left}
+/* Complete trip: the office confirms all the pending stops at once (top of the open card). */
+.complete-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px;padding:10px 14px;border:1px solid var(--line);border-radius:9px;font-size:12px}.complete-error{flex-basis:100%;margin:0;color:#a32020;font-weight:600}.complete-error:empty{display:none}

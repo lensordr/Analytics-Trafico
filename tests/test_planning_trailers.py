@@ -166,6 +166,42 @@ class PlanningTrailerTests(unittest.TestCase):
         self.confirm(away, 2, "2030-04-01T11:00")
         self.assertEqual(check("2030-04-01T12:00")["status"], "In transit")  # delivered before: no question
 
+    def test_office_completes_the_whole_trip(self):
+        trip = self.order(self.mkn, "Dan", "R9025BDR", "Client A", "Client B", "2030-04-01T08:00", "2030-04-02T12:00")
+        result = orders.complete_order(self.db, {"order_id": trip, "check_trailer": 1})
+        self.assertEqual((result["status"], result["message"]),
+                         ("Completed", f"{self.number(trip)} completed: loading 01.04, unloading 02.04."))
+        done = [s["done_at"] for s in orders.order_stop_rows(self.db, trip)]
+        self.assertEqual([app.parse_time(at) for at in done], [app.parse_time("2030-04-01T08:00"), app.parse_time("2030-04-02T12:00")])
+        self.assertEqual(app.item(self.db, "orders", trip)["delivered_at"], done[1])
+        with self.assertRaisesRegex(ValueError, "already completed"):
+            orders.complete_order(self.db, {"order_id": trip})
+        self.confirm(trip, 2, done=False)  # undo works, and only the pending stop is completed again
+        self.assertEqual(orders.complete_order(self.db, {"order_id": trip})["message"], f"{self.number(trip)} completed: unloading 02.04.")
+
+    def test_completing_before_the_planned_unloading_uses_now(self):
+        trip = self.order(self.mkn, "Dan", "R9025BDR", "Client A", "Client B", "2030-04-01T08:00", "2030-04-03T12:00")
+        with patch.object(orders, "now_utc", return_value=app.parse_time("2030-04-02T10:00")):
+            orders.complete_order(self.db, {"order_id": trip})
+        self.assertEqual(app.parse_time(app.item(self.db, "orders", trip)["delivered_at"]), app.parse_time("2030-04-02T10:00"))
+
+    def test_completing_asks_about_the_trailer_and_writes_nothing(self):
+        away = self.order(self.aaa, "Ion", "X2", "Client A", "Client B", "2030-04-01T08:00", "2030-04-01T18:00")
+        trip = self.order(self.mkn, "Dan", "X2", "Barbera", "Client C", "2030-04-01T12:00", "2030-04-01T16:00")
+        self.confirm(away, 1, "2030-04-01T08:00")
+        self.assertIn("on the road with 2000AAA", orders.complete_order(self.db, {"order_id": trip, "check_trailer": 1})["ask"])
+        self.assertEqual(app.item(self.db, "orders", trip)["status"], "Planned")
+        self.assertEqual(orders.complete_order(self.db, {"order_id": trip})["status"], "Completed")
+
+    def test_completing_needs_the_tractor_after_a_parking(self):
+        trip = self.order(self.mkn, "Dan", "R9025BDR", "Client A", "Client B", "2030-04-01T08:00", "2030-04-02T12:00")
+        orders.park_after_stop(self.db, {"order_id": trip, "seq": 1, "location_id": self.L["Base"]})
+        with self.assertRaisesRegex(ValueError, "Choose the tractor that takes the trailer at Manresa"):
+            orders.complete_order(self.db, {"order_id": trip})
+        self.assertEqual(app.item(self.db, "orders", trip)["status"], "Planned")
+        self.db.execute("UPDATE order_stops SET truck_id=?, driver_id=? WHERE order_id=? AND seq=2", (self.aaa, self.D["Ion"], trip))
+        self.assertEqual(orders.complete_order(self.db, {"order_id": trip})["status"], "Completed")
+
     def test_daily_planning_overlap_map(self):
         first = self.order(self.mkn, "Dan", "R9025BDR", "Client A", "Client B", "2030-04-01T08:00", "2030-04-01T12:00")
         shuttle = self.order(self.mkn, "Dan", "R9025BDR", "Barbera", "Client C", "2030-04-01T09:00", "2030-04-01T11:00")

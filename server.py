@@ -44,7 +44,7 @@ from tariffs import basis_warning, delete_tariff, save_tariff
 import photos
 from nearby import log_contact, nearby_companies
 from nextloads import next_loads
-from orders import cancel_order, repeat_pickup, assign_tractor, change_trailer, overlap_warning, park_after_stop, relay_picked_up, set_card_order, edit_order_data, save_observations, build_plan, carry_clock, create_order, set_stop_status, update_stop_eta, uses_rules, move_order, order_overlaps, overlap_map
+from orders import cancel_order, repeat_pickup, assign_tractor, change_trailer, overlap_warning, park_after_stop, relay_picked_up, set_card_order, edit_order_data, save_observations, build_plan, carry_clock, create_order, complete_order, set_stop_status, update_stop_eta, uses_rules, move_order, order_overlaps, overlap_map
 from planner import UTC, ZONE, parse_time, stamp
 from storage import TursoReplica, backup_to, connect, health_problem, rows
 from upcoming import weekly_availability
@@ -818,6 +818,8 @@ class Handler(BaseHTTPRequestHandler):
                     result = {"ok":True}
                 elif path == "/api/stop-status":
                     result = set_stop_status(db,data)
+                elif path == "/api/order-complete":
+                    result = complete_order(db,data)
                 elif path == "/api/billing":
                     result = {**billing.billing_state(db,data), **expenses.state(db)}
                 elif path == "/api/fleet-month":

@@ -1305,6 +1305,34 @@ def happened(value, planned):
     return min(at_hour(value, parse_time(planned)), now) if day < local_day(now) else now
 
 
+def complete_order(db, data):
+    """Office shortcut when the driver forgot: confirm every pending stop, in order, each on its planned day (now when
+    that is still to come). The loading asks about a trailer on the road with another tractor, as a single confirmation."""
+    order = item(db, "orders", data.get("order_id"))
+    refuse_if_invoiced(db, order)
+    if order["status"] in ("Cancelled", "Completed"):
+        raise ValueError(f"This order is already {order['status'].lower()}.")
+    stops = order_stop_rows(db, order["id"])
+    # Every check comes before the first confirmation: a trip is never left half completed.
+    for stop in stops:
+        if stop["kind"] == "Tractor change" and not stop["truck_id"]:
+            raise ValueError("Choose the tractor that takes the trailer at "
+                             f"{item(db, 'locations', stop['location_id'])['city']} first, then complete the trip.")
+    done, notes, result = [], [], {}
+    for stop in (s for s in stops if s["status"] != "Done"):
+        at = min(parse_time(stop["planned_at"]), now_utc().replace(second=0, microsecond=0))
+        result = set_stop_status(db, {"order_id": order["id"], "seq": stop["seq"], "done_at": stamp(at),
+                                      "check_trailer": data.get("check_trailer")})
+        if result.get("ask"):
+            return {**result, "seq": stop["seq"]}
+        at = max([at, *(parse_time(s["done_at"]) for s in stops if s["seq"] < stop["seq"] and s["done_at"])])
+        stop["done_at"] = stamp(at)
+        done.append(f"{stop['kind'].lower()} {at.astimezone(ZONE):%d.%m}")
+        notes += [result["message"].partition(" confirmed.")[2].strip(), result["warning"]]
+    return {"status": result["status"], "message": f"{order['number']} completed: {', '.join(done)}.",
+            "warning": " ".join(dict.fromkeys(note for note in notes if note))}
+
+
 def set_stop_status(db, data):
     """Confirm (or undo) one stop. Stops are confirmed in order; the last unloading completes the order."""
     order = item(db, "orders", data.get("order_id"))
