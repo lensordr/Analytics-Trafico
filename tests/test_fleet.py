@@ -123,6 +123,43 @@ class FleetTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "both days"):
                 self.expense(db, 100, [], period_from="2030-01-01")
 
+    def test_a_trailers_repair_goes_by_km_and_its_insurance_by_days(self):
+        with connect(self.database) as db:
+            orders_ = [self.trip(db, "08"), self.trip(db, "10", truck=1)]
+            db.execute("UPDATE orders SET trailer_id=?, trailer='TR-001'", (self.trailer,))
+            for order, km in zip(orders_, (100, 300)):
+                db.execute("UPDATE order_stops SET leg_km=? WHERE order_id=? AND seq=2", (km, order))
+            part = [{"who": f"trailer-{self.trailer}", "amount": 40}]
+            self.expense(db, 40, part)
+            _, trucks = self.month(db)
+            self.assertEqual((trucks["1111"]["costs"]["trailer"], trucks["2222"]["costs"]["trailer"]), (10, 30))
+            db.execute("UPDATE expenses SET category='insurance'")
+            _, trucks = self.month(db)
+            self.assertNotEqual((trucks["1111"]["costs"].get("trailer"), trucks["2222"]["costs"].get("trailer")), (10, 30))
+
+    def test_a_trip_not_delivered_moves_no_trailer_costs(self):
+        with connect(self.database) as db:
+            self.trip(db, "08")
+            other = self.trip(db, "10", truck=1)
+            db.execute("UPDATE orders SET trailer_id=?, trailer='TR-001'", (self.trailer,))
+            self.expense(db, 31, [{"who": f"trailer-{self.trailer}", "amount": 31}], category="insurance")
+            with patch.object(fleet, "datetime", wraps=fleet.datetime) as clock:
+                clock.now.return_value = app.parse_time("2030-02-10T00:00")
+                clock.combine, clock.min = fleet.datetime.combine, __import__("datetime").datetime.min
+                self.assertEqual(self.month(db)[1]["2222"]["costs"]["trailer"], 8)  # the 10th and 7 days after it
+                app.set_stop_status(db, {"order_id": other, "seq": 2, "done": False})
+                result, trucks = self.month(db)
+            self.assertEqual((trucks["1111"]["costs"]["trailer"], result["other"]["idle"]["amount"]), (8, 23))
+            self.assertFalse((trucks.get("2222") or {"costs": {}})["costs"].get("trailer"))
+
+    def test_the_trend_has_the_same_numbers_as_each_month(self):
+        with connect(self.database) as db:
+            self.trip(db, "08")
+            months = fleet.trend(db, {"month": "2030-03"})["months"]
+            self.assertEqual([m["month"] for m in months], ["2030-01", "2030-02", "2030-03"])
+            truck = self.month(db)[1]["1111"]
+            self.assertEqual((months[0]["trucks"][0]["income"], months[0]["trucks"][0]["cost"]), (900, truck["cost"]))
+
     def test_driver_and_social_security_from_their_month(self):
         with connect(self.database) as db:
             self.trip(db, "08")

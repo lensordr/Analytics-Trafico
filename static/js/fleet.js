@@ -1,11 +1,12 @@
 'use strict';
 // Analytics › Result per truck: what each tractor produced and cost in a month (fleet.py).
-let fleetFind='',fleetMode='',fleetMonth='',fleetData=null,fleetError='';
+let fleetFind='',fleetMode='',fleetMonth='',fleetData=null,fleetTrend=null,fleetError='';
 const fleetOpen=new Set();
 const plateText=v=>searchNorm(v).replace(/[^a-z0-9]/g,'');
 const FLEET_COLUMNS=['fuel','driver','social','carrier_pay','workshop','insurance','trailer'];
 const fleetTabs=()=>`<div class="view-toggle fleet-tabs"><button type="button" class="${fleetMode?'':'selected'}" data-fleet-mode="">Invoiced trips</button><button type="button" class="${fleetMode==='1'?'selected':''}" data-fleet-mode="1">🚚 Result per truck</button><button type="button" class="${fleetMode==='fuel'?'selected':''}" data-fleet-mode="fuel">⛽ Fuel cards</button></div>`;
-async function loadFleet(){const month=fleetMonth;fleetError='';try{const data=await api('/api/fleet-month',{month});if(month!==fleetMonth)return;fleetData=data;fleetMonth=data.month;}catch(error){fleetError=error.message;}if(view==='analytics'&&fleetMode==='1')render();}
+async function loadFleet(){const month=fleetMonth;fleetError='';try{const data=await api('/api/fleet-month',{month});if(month!==fleetMonth)return;fleetData=data;fleetMonth=data.month;}catch(error){fleetError=error.message;}if(view==='analytics'&&fleetMode==='1')render();
+  if(fleetError)return;try{const trend=await api('/api/fleet-trend',{month});if(month!==fleetMonth)return;fleetTrend=trend;if(view==='analytics'&&fleetMode==='1'&&document.activeElement?.dataset?.fleetSocial===undefined)render();}catch(error){toast(error.message,true);}}
 const fleetMoney=v=>`<span class="${v<0?'neg':v>0?'pos':''}">${euro(v)}</span>`;
 function fleetDetails(items){const names=fleetData.categories,groups=new Map();for(const d of items){if(!groups.has(d.kind))groups.set(d.kind,[]);groups.get(d.kind).push(d);}
   return [...groups].map(([kind,list])=>`<strong>${esc(kind==='income'?'Invoiced':names[kind]||kind)} · ${euro(list.reduce((s,d)=>s+d.amount,0))}</strong><ul>${list.map(d=>`<li><span>${esc(d.label)}${d.extra?' · '+esc(d.extra):''}</span><b>${euro(d.amount)}</b></li>`).join('')}</ul>`).join('');}
@@ -25,6 +26,7 @@ function fleetView(){if(!fleetMonth)fleetMonth=dayOf(state.now).slice(0,7);const
   if(noFuel)warn.push(`<strong>${noFuel} of our tractors have no fuel</strong> this month: their result looks better than it is. Add it in Fuel cards.`);if(d.no_euros)warn.push(`<strong>${d.no_euros} fills in another currency</strong> are not counted: type their euros in Fuel cards.`);if(noSocial)warn.push(`<strong>${noSocial} company drivers have no Seguridad Social</strong>: enter it below.`);
   if(o.unsplit.amount)warn.push(`<strong>${euro(o.unsplit.amount)} of costs</strong> are not on any plate yet.`);if(d.running)warn.push('The month is not over: trips, invoices and costs are still coming.');if(d.month<'2026-12')warn.push('Before December 2026 the trips and trailers are not complete in the app.');
   return head+(warn.length?notice(warn.join('<br>'),true):'')
+    +fleetCharts(found(own).length?found(own):found(partners),d.categories,fleetTrend?.month===d.month?fleetTrend.months:null)
     +fleetTable('Our tractors','Click a tractor to see every invoice and cost behind its numbers. Result = invoiced + to invoice − costs.',found(own))
     +fleetTable('Autónomos & partners','What stays with the company: what we invoice for their trips less what Driver pay gives them.',found(partners))+(found(d.trucks).length?'':'<section class="panel padded muted">No tractor with this plate in the month.</section>')
     +`<section class="panel"><div class="panel-head"><div><h2>Outside the tractors</h2><p>Nothing is hidden: what does not belong to a tractor is here.</p></div></div><div class="table-wrap"><table class="bill-table fleet-table"><tbody>${rows.map(([k,label,hint,sign])=>`<tr data-fleet="${k}"><td><button type="button" class="link-button">${fleetOpen.has(k)?'▾':'▸'} ${label}</button><small>${hint}</small></td><td class="num">${sign?fleetMoney(sign*o[k].amount):`<span class="muted">(${euro(o[k].amount)})</span>`}</td></tr>${fleetOpen.has(k)?`<tr class="fleet-detail"><td colspan="2">${fleetDetails(o[k].details)}</td></tr>`:''}`).join('')||'<tr><td class="muted">Nothing this month.</td><td></td></tr>'}<tr class="sum"><td>Result of the month · tractors and everything above</td><td class="num">${fleetMoney(result)}</td></tr></tbody></table></div></section>

@@ -88,24 +88,22 @@ class PlanningTrailerTests(unittest.TestCase):
 
     def test_impossible_overlaps_are_refused_shuttles_only_warned(self):
         first = self.order(self.mkn, "Dan", "R9025BDR", "Client A", "Client B", "2030-04-01T08:00", "2030-04-01T12:00")
-        with self.assertRaisesRegex(ValueError, f"1812MKN is on {self.number(first)} with trailer R9025BDR at that time"):
-            self.order(self.mkn, "Dan", "E0309F", "Barbera", "Client C", "2030-04-01T09:00", "2030-04-01T11:00")
         with self.assertRaisesRegex(ValueError, f"Dan drives 1812MKN on {self.number(first)} at that time"):
             self.order(self.aaa, "Dan", "X2", "Barbera", "Client C", "2030-04-01T09:00", "2030-04-01T11:00")
-        with self.assertRaisesRegex(ValueError, f"Trailer R9025BDR is already on {self.number(first)}"):
-            self.order(self.aaa, "Ion", "R9025BDR", "Barbera", "Client C", "2030-04-01T09:00", "2030-04-01T11:00")
         # A local shuttle (same tractor, same trailer, planned in parallel): saved, with the overlap shown.
         shuttle = self.order(self.mkn, "Dan", "R9025BDR", "Barbera", "Client C", "2030-04-01T09:00", "2030-04-01T11:00")
         self.assertEqual(orders.order_overlaps(self.db, shuttle), [self.number(first)])
-        # Drag and new ETA: the same rules, refused before anything changes.
+        self.assertEqual(orders.saved_problems(self.db, shuttle), ([], []))
+        # Drag and new ETA: a driver on two tractors is refused before anything changes.
         other = self.order(self.aaa, "Ion", "X2", "Barbera", "Client C", "2030-04-02T08:00", "2030-04-02T12:00")
         later = self.order(self.mkn, "Dan", "X2", "Barbera", "Client C", "2030-04-03T08:00", "2030-04-03T12:00")
-        with self.assertRaisesRegex(ValueError, f"trailer X2 is already on {self.number(other)}"):
+        self.db.execute("UPDATE orders SET driver_id=? WHERE id=?", (self.D["Ion"], later))
+        with self.assertRaisesRegex(ValueError, f"Ion drives 2000AAA on {self.number(other)}"):
             orders.move_order(self.db, {"order_id": later, "minutes": -24 * 60})
-        with self.assertRaisesRegex(ValueError, f"trailer X2 is already on {self.number(later)}"):
+        with self.assertRaisesRegex(ValueError, f"Ion drives 1812MKN on {self.number(later)}"):
             orders.update_stop_eta(self.db, {"order_id": other, "seq": 1, "planned_at": "2030-04-03T09:00"})
-        busy = self.order(self.mkn, "Dan", "E0309F", "Barbera", "Client C", "2030-04-04T08:00", "2030-04-04T12:00")
-        with self.assertRaisesRegex(ValueError, f"1812MKN is on {self.number(busy)} with trailer E0309F"):
+        busy = self.order(self.aaa, "Ion", "E0309F", "Barbera", "Client C", "2030-04-04T08:00", "2030-04-04T12:00")
+        with self.assertRaisesRegex(ValueError, f"Ion drives 2000AAA on {self.number(busy)}"):
             orders.move_order(self.db, {"order_id": later, "minutes": 24 * 60, "end": True})  # longer, into the next trip
         self.assertEqual(app.item(self.db, "orders", later)["pickup_at"][:16], "2030-04-03T08:00")
         self.assertEqual(app.item(self.db, "orders", other)["pickup_at"][:16], "2030-04-02T08:00")
@@ -117,18 +115,63 @@ class PlanningTrailerTests(unittest.TestCase):
         self.order(self.mkn, "Dan", "R9025BDR", "Client A", "Client B", "2030-05-01T08:00", "2030-05-01T20:00",
                    via=[{"kind": "Trailer swap", "location_id": self.L["Barbera"], "pick_trailer_id": self.T["X1"],
                          "arrive_at": "2030-05-01T16:00"}])
-        with self.assertRaisesRegex(ValueError, "Trailer R9025BDR is already on"):  # still on 1812MKN before the swap
-            self.order(self.aaa, "Ion", "R9025BDR", "Barbera", "Client C", "2030-05-01T09:00", "2030-05-01T11:00")
-        self.order(self.aaa, "Ion", "R9025BDR", "Barbera", "Client C", "2030-05-01T17:00", "2030-05-01T19:00")  # dropped at 16:00
+        early = self.order(self.aaa, "Ion", "R9025BDR", "Barbera", "Client C", "2030-05-01T09:00", "2030-05-01T11:00")
+        self.assertIn("Trailer R9025BDR is also on", orders.saved_problems(self.db, early)[1][0])  # still on 1812MKN before the swap
+        after = self.order(self.aaa, "Ion", "R9025BDR", "Barbera", "Client C", "2030-05-01T17:00", "2030-05-01T19:00")
+        self.assertEqual(orders.saved_problems(self.db, after)[1], [])  # dropped at 16:00
         relay = self.order(self.aaa, "Ion", "E0309F", "Client A", "Client B", "2030-06-01T08:00", "2030-06-02T18:00",
                            via=[{"kind": "Tractor change", "location_id": self.L["Base"], "arrive_at": "2030-06-01T14:00"}])
         self.confirm(relay, 1, "2030-06-01T08:00")
         self.confirm(relay, 2, "2030-06-01T14:00")  # left loaded at the base, no tractor yet
         for truck, driver in ((self.mkn, "Dan"), (self.aaa, "Ion")):
-            with self.assertRaisesRegex(ValueError, f"Trailer E0309F is already on {self.number(relay)}"):
-                self.order(truck, driver, "E0309F", "Base", "Client C", "2030-06-05T08:00", "2030-06-05T12:00")
+            waits = self.order(truck, driver, "E0309F", "Base", "Client C", "2030-06-05T08:00", "2030-06-05T12:00")
+            self.assertIn(f"Trailer E0309F is still loaded with {self.number(relay)}", orders.saved_problems(self.db, waits)[1][0])
+            orders.cancel_order(self.db, waits)
         # The order that picks it up is the exception.
-        self.order(self.mkn, "Dan", "E0309F", "Base", "Client B", "2030-06-05T08:00", "2030-06-05T12:00", trailer_pickup="1")
+        taker = self.order(self.mkn, "Dan", "E0309F", "Base", "Client B", "2030-06-05T08:00", "2030-06-05T12:00", trailer_pickup="1")
+        self.assertEqual(orders.saved_problems(self.db, taker)[1], [])
+
+    def test_two_tractors_exchange_their_trailers(self):
+        """The real case: each tractor's trips hold the trailer the other one needs."""
+        mine = [self.order(self.mkn, "Dan", "R9025BDR", "Client A", "Client B", f"2030-04-0{day}T08:00", f"2030-04-0{day}T12:00")
+                for day in (1, 2)]
+        theirs = self.order(self.aaa, "Ion", "X2", "Barbera", "Client C", "2030-04-01T08:00", "2030-04-01T12:00")
+        result = orders.change_trailer(self.db, {"order_id": mine[0], "also": [mine[1]], "trailer_id": self.T["X2"]})
+        self.assertEqual(result["message"], f"{self.number(mine[0])}, {self.number(mine[1])}: trailer X2.")
+        self.assertEqual(result["warning"], f"Trailer X2 is also on {self.number(theirs)} (2000AAA) at that time.")
+        result = orders.change_trailer(self.db, {"order_id": theirs, "trailer_id": self.T["R9025BDR"]})
+        self.assertEqual(result["warning"], "")
+        self.assertEqual([app.item(self.db, "orders", o)["trailer"] for o in (*mine, theirs)], ["X2", "X2", "R9025BDR"])
+        # Nothing moved on the ground until a loading is confirmed.
+        self.assertEqual((self.truck_trailer(self.mkn), self.truck_trailer(self.aaa)), (self.T["R9025BDR"], self.T["X2"]))
+        self.confirm(mine[0], 1, "2030-04-01T08:00")
+        with self.assertRaisesRegex(ValueError, "only before the loading is confirmed"):
+            orders.change_trailer(self.db, {"order_id": mine[0], "trailer_id": self.T["X1"]})
+        # Only trips of this tractor that had the same trailer.
+        with self.assertRaisesRegex(ValueError, "changed meanwhile"):
+            orders.change_trailer(self.db, {"order_id": theirs, "also": [mine[1]], "trailer_id": self.T["X1"]})
+
+    def test_changing_the_trailer_of_a_trip_with_a_swap(self):
+        trip = self.order(self.mkn, "Dan", "R9025BDR", "Client A", "Client B", "2030-05-01T08:00", "2030-05-01T20:00",
+                          via=[{"kind": "Trailer swap", "location_id": self.L["Barbera"], "pick_trailer_id": self.T["X1"],
+                                "arrive_at": "2030-05-01T16:00"}])
+        with self.assertRaisesRegex(ValueError, "picks up X1 later"):
+            orders.change_trailer(self.db, {"order_id": trip, "trailer_id": self.T["X1"]})
+        orders.change_trailer(self.db, {"order_id": trip, "trailer_id": self.T["E0309F"]})
+        swap = app.order_stop_rows(self.db, trip)[1]
+        self.assertEqual((swap["drop_trailer_id"], swap["drop_trailer"], swap["pick_trailer"]), (self.T["E0309F"], "E0309F", "X1"))
+
+    def test_confirming_a_loading_asks_when_the_trailer_is_on_the_road(self):
+        away = self.order(self.aaa, "Ion", "X2", "Client A", "Client B", "2030-04-01T08:00", "2030-04-01T18:00")
+        trip = self.order(self.mkn, "Dan", "X2", "Barbera", "Client C", "2030-04-01T12:00", "2030-04-01T16:00")
+        check = lambda at: orders.set_stop_status(self.db, {"order_id": trip, "seq": 1, "done": True, "done_at": at, "check_trailer": 1})
+        self.confirm(away, 1, "2030-04-01T08:00")
+        self.assertEqual(check("2030-04-01T12:00"), {"ask": f"Trailer X2 is on the road with 2000AAA ({self.number(away)})."})
+        self.assertEqual(app.item(self.db, "orders", trip)["status"], "Planned")
+        self.assertEqual(self.confirm(trip, 1, "2030-04-01T12:00")["status"], "In transit")  # confirmed anyway
+        self.confirm(trip, 1, done=False)
+        self.confirm(away, 2, "2030-04-01T11:00")
+        self.assertEqual(check("2030-04-01T12:00")["status"], "In transit")  # delivered before: no question
 
     def test_daily_planning_overlap_map(self):
         first = self.order(self.mkn, "Dan", "R9025BDR", "Client A", "Client B", "2030-04-01T08:00", "2030-04-01T12:00")

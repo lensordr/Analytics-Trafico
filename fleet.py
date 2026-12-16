@@ -3,8 +3,8 @@
 Income: every invoice, shared over the tractors that drove its trips by their loaded km (a trip with a tractor change
 counts for both), penalizaciones, manual invoices and rectificativas included. A trip counts in the month it was loaded.
 Costs: the invoices to pay (Billing › Payments), split over plates when they were typed; one with a period (insurance)
-is shared over its days. A trailer's cost goes to the tractors that pulled it, by days; the days nobody used it stay
-apart. The drivers: what Driver pay gives them (its types, % and prices) for the trips loaded in the month, so a trip's
+is shared over its days. A trailer's cost goes to the tractors that pulled it: by days (insurance, leasing: the days
+nobody used it stay apart), its repairs by the km each tractor drove with it. The drivers: what Driver pay gives them (its types, % and prices) for the trips loaded in the month, so a trip's
 income and its driver are always in the same month; Driver pay itself may pay a part of it a month later. Plus the
 Seguridad Social of the company drivers. An autónomo's own invoice (category carriers) is that same money: shown, not
 counted twice. The fuel: the fills of the card files (fuel.py); the invoices of those card companies are the same fuel.
@@ -25,6 +25,7 @@ from common import item
 from orders import tractor_km, tractor_segments, trailer_spans
 from planner import ZONE, number, parse_time
 
+BY_KM = {"workshop"}  # trailer costs that come from the km (tyres, brakes, repairs)
 IDLE_DAYS = 7  # a trailer stays with its last tractor this many days without a trip, then it counts as unused
 
 
@@ -134,8 +135,8 @@ def trailer_days(db, trips, month, today):
     day; a day without a trip to the last one, for IDLE_DAYS; then nobody (None). Days still to come do not count."""
     uses = defaultdict(list)
     for order_id, spans in trailer_spans(db).items():
-        if order_id not in trips.orders:
-            continue
+        if order_id not in trips.orders or trips.orders[order_id]["status"] != "Completed":
+            continue  # only delivered trips: a trailer put on a plan moves no money
         for truck, _, start, end, *_ in tractor_segments(trips.orders[order_id], trips.stops[order_id]):
             for trailer, _, since, until, waiting in spans:
                 a, b = max(start, since), min(end, until)
@@ -161,6 +162,23 @@ def trailer_days(db, trips, month, today):
                 days[holder[2] if holder and start - holder[1] < timedelta(days=IDLE_DAYS) else None] += 1
             day += timedelta(days=1)
         result[row["id"]] = dict(days)
+    return result
+
+
+def trailer_km(trips, month):
+    """{trailer id: {truck id: loaded km}} of the delivered trips of a month, leg by leg."""
+    result = defaultdict(lambda: defaultdict(float))
+    for order_id, order in trips.orders.items():
+        if order["status"] != "Completed" or trips.month[order_id] != month:
+            continue
+        truck, trailer = order["truck_id"], order["trailer_id"]
+        for stop in trips.stops[order_id]:
+            if stop["seq"] > 1 and truck and trailer and stop["leg_km"]:
+                result[trailer][truck] += stop["leg_km"]
+            if stop["kind"] == "Tractor change":
+                truck = stop["truck_id"]
+            elif stop["kind"] == "Trailer swap":
+                trailer = stop["pick_trailer_id"]
     return result
 
 
@@ -333,7 +351,7 @@ def month_result(db, data):
                     trucks[truck_id]["km"] += km
 
     booked = 0
-    days = trailer_days(db, trips, month, today)
+    days, by_km = trailer_days(db, trips, month, today), trailer_km(trips, month)
     fills, no_euros = fuel.month_rows(db, month)
     for row in [*_expense_rows(db, month), *fills]:
         if row["kind"] not in ("carriers", "cards"):
@@ -345,12 +363,14 @@ def month_result(db, data):
             trucks[row["truck_id"]]["costs"][row["category"]] += row["cents"]
             note(trucks[row["truck_id"]], row["category"], row["label"], row["cents"], row.get("extra", ""))
         else:
-            used = days.get(row["trailer_id"]) or {None: 1}
+            used, unit = days.get(row["trailer_id"]) or {None: 1}, "days"
+            if row["category"] in BY_KM and by_km.get(row["trailer_id"]):
+                used, unit = by_km[row["trailer_id"]], "km"
             for (truck_id, count), part in zip(used.items(), split(row["cents"], list(used.values()))):
                 label = f"{trailers.get(row['trailer_id'], '?')} · {row['label']}"
                 if truck_id:
                     trucks[truck_id]["costs"]["trailer"] += part
-                    note(trucks[truck_id], "trailer", label, part, f"{count} of {sum(used.values())} days")
+                    note(trucks[truck_id], "trailer", label, part, f"{count:.0f} of {sum(used.values()):.0f} {unit}")
                 else:
                     other["idle"]["cents"] += part
                     note(other["idle"], "trailer", label, part, f"{count} of {sum(used.values())} days")
@@ -380,3 +400,16 @@ def month_result(db, data):
             # Both must be 0: every invoice (all months) and every cost of the month is somewhere on the page.
             "check": {"invoices": invoiced / 100, "income_gap": (invoiced - sum(r["cents"] for r in income)) / 100,
                       "costs": booked / 100, "cost_gap": (booked - spent) / 100}}
+
+
+def trend(db, data, months=6):
+    """The last months up to the one shown: income, costs and fuel of every tractor, from the first month with trips."""
+    month = str(data.get("month") or datetime.now(ZONE).date().isoformat())[:7]
+    first = db.execute("SELECT MIN(pickup_at) FROM orders WHERE status!='Cancelled'").fetchone()[0]
+    start = parse_time(first).astimezone(ZONE).strftime("%Y-%m") if first else month
+    found = [month]
+    while len(found) < months and found[0] > start:
+        found.insert(0, (_bounds(found[0])[0] - timedelta(days=1)).strftime("%Y-%m"))
+    return {"month": month, "months": [{"month": m, "trucks": [
+        {"truck_id": t["truck_id"], "own": t["own"], "income": round(t["income"] + t["to_invoice"], 2), "cost": t["cost"],
+         "fuel": t["costs"].get("fuel", 0)} for t in month_result(db, {"month": m})["trucks"]]} for m in found]}

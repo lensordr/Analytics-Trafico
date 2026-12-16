@@ -44,7 +44,7 @@ from tariffs import basis_warning, delete_tariff, save_tariff
 import photos
 from nearby import log_contact, nearby_companies
 from nextloads import next_loads
-from orders import cancel_order, repeat_pickup, assign_tractor, park_after_stop, relay_picked_up, set_card_order, edit_order_data, save_observations, build_plan, carry_clock, create_order, set_stop_status, update_stop_eta, uses_rules, move_order, order_overlaps, overlap_map
+from orders import cancel_order, repeat_pickup, assign_tractor, change_trailer, overlap_warning, park_after_stop, relay_picked_up, set_card_order, edit_order_data, save_observations, build_plan, carry_clock, create_order, set_stop_status, update_stop_eta, uses_rules, move_order, order_overlaps, overlap_map
 from planner import UTC, ZONE, parse_time, stamp
 from storage import TursoReplica, backup_to, connect, health_problem, rows
 from upcoming import weekly_availability
@@ -55,7 +55,7 @@ TOKEN = secrets.token_urlsafe(32)
 CHANGES = {"n": 0}
 BOOT_ID = secrets.token_hex(4)
 # /maestro/api/pipeline writes only to the separate Maestro database, never to this app's data.
-READ_ONLY_POSTS = {"/login", "/api/fleet-month", "/api/fuel", "/api/preview", "/api/clock", "/oauth/register", "/oauth/token", "/oauth/authorize", "/maestro/api/pipeline"}
+READ_ONLY_POSTS = {"/login", "/api/fleet-month", "/api/fleet-trend", "/api/fuel", "/api/preview", "/api/clock", "/oauth/register", "/oauth/token", "/oauth/authorize", "/maestro/api/pipeline"}
 # What the workshop account may save: the km of the oil changes and the month-end km, nothing else.
 # Installable app (PWA): the manifest, its icons and the service worker load before signing in.
 PWA_FILES = ("/manifest.webmanifest", "/sw.js", "/icon-180.png", "/icon-192.png", "/icon-512.png")
@@ -783,9 +783,9 @@ class Handler(BaseHTTPRequestHandler):
                     if data.get("repeat_next") and not data.get("id"):
                         # The same trip again: when the next one can load.
                         result["next_pickup_at"] = repeat_pickup(db,result["id"])
-                    clash = order_overlaps(db,result["id"])
+                    clash = overlap_warning(db,result["id"])
                     if clash:
-                        result["warning"] = f"Same tractor, driver or trailer at the same time as {', '.join(clash)}." 
+                        result["warning"] = clash
                     user = self.auth.user(self.headers.get("Cookie")) or ""
                     if data.get("request_id"):  # created from a client request: link them
                         link_order(db,data["request_id"],result["id"],user)
@@ -836,6 +836,8 @@ class Handler(BaseHTTPRequestHandler):
                     result = fuel.assign(db,data)
                 elif path == "/api/fuel-euros":
                     result = fuel.set_euros(db,data)
+                elif path == "/api/fleet-trend":
+                    result = fleet.trend(db,data)
                 elif path == "/api/staff-cost":
                     result = fleet.save_social(db,data)
                 elif path == "/api/expense":
@@ -892,6 +894,8 @@ class Handler(BaseHTTPRequestHandler):
                     result = set_card_order(db,data)
                 elif path == "/api/order-move":
                     result = move_order(db,data)
+                elif path == "/api/order-trailer":
+                    result = change_trailer(db,data)
                 elif path == "/api/stop-eta":
                     result = update_stop_eta(db,data)
                 elif path == "/api/order-park":
