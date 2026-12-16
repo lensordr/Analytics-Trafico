@@ -160,7 +160,7 @@ def _parts(db, month_end):
             result.append({"order_id": order_id, "number": order["number"], "first": first, "driver_id": driver_id,
                            "truck_id": truck_id, "start": start, "end": end, "status": order["status"],
                            "from": line["from"] if line else "", "to": line["to"] if line else "", "km": round(km, 1),
-                           "share": round(share, 4), "by_hand": bool(typed), "amount": round(amount, 2) if amount is not None else None,
+                           "share": round(share, 8), "by_hand": bool(typed), "amount": round(amount, 2) if amount is not None else None,
                            "estimated": estimated, "basis": basis, "from_tariff": from_tariff,
                            "oc": billing.load_order_of(order),
                            "weight_kg": line["weight_kg"] if line else None, "invoiced": bool(line and line["invoice_id"]),
@@ -437,7 +437,7 @@ def close_month(db, data, user=""):
     local = group["pay_type"] in PER_ROW
     printed = [{k: line[k] for k in ("number", "oc", "plate", "from", "to", "start", "end", "km", "amount", "pct", "counted",
                                      "weight_kg", "estimated", "from_tariff", "basis")
-                + (("net", "share", "invoiced", "day", "material", "client", "rate", "manual", "trailer", "vat_pct")
+                + (("net", "share", "by_hand", "invoiced", "day", "material", "client", "rate", "manual", "trailer", "vat_pct")
                    if local else ())}
                for line in lines]
     # Autónomo local: the indexación and penalizaciones paid in this record (never paid again).
@@ -557,11 +557,13 @@ def export_xlsx(db, data):
         for l in lines:
             per_trip = l.get("basis") == "trip" and not l.get("manual")
             rate = l.get("rate") if l.get("rate") and not l.get("manual") and (per_trip or l.get("basis") in ("loading_t", "unloading_t")) else None
+            if rate and (l.get("share") or 1) < 1:
+                rate = billing._money(rate * l["share"])  # a shared trip: this driver's part, not the client's whole price
             tn = 1 if per_trip else round(l["weight_kg"] / 1000, 2) if l.get("weight_kg") else ""
             notes = (["sin facturar aún"] if not l.get("invoiced") else []) + \
                     (["≈ estimado a 24 t (sin peso)"] if l.get("estimated") else []) + \
                     (["precio de la ruta (tarifa)"] if l.get("from_tariff") else []) + \
-                    ([f"{es(round(l['share'] * 100, 2))} % del viaje{'' if l.get('by_hand') else ' (km)'}"] if (l.get("share") or 1) < 1 else []) + \
+                    (["viaje compartido" if l.get("by_hand") else f"{es(round(l['share'] * 100, 2))} % del viaje (km)"] if (l.get("share") or 1) < 1 else []) + \
                     ([f"{es(l['pct'])} % este mes"] if l.get("pct") != 100 else [])
             day = l.get("day") or ""
             rows.append([l.get("oc") or l.get("number", ""), f"{day[8:10]}/{day[5:7]}/{day[:4]}" if day else _es_day(l.get("start")),

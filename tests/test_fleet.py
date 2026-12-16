@@ -14,6 +14,7 @@ import fleet
 import orders
 import pay
 from storage import connect, initialize
+import xlsx
 
 
 class SplitTests(unittest.TestCase):
@@ -147,6 +148,18 @@ class FleetTests(unittest.TestCase):
             self.assertEqual((line["split"]["unit"], [p["value"] for p in line["split"]["parts"]]), ("€/t", [26, 4]))
             lines = self.paid(db)
             self.assertEqual((lines[ana]["amount"], lines[ion]["amount"]), (650, 100))
+            # The firm's Excel shows the driver's own €/t (open and closed month), not the client's 30.
+            db.execute("UPDATE drivers SET carrier='Uno SL', carrier_id=NULL WHERE id=?", (ana,))
+            pay.save_profile(db, {"driver_id": ana, "pay_type": "autonomo_int", "pct": 16})
+            for closed in (False, True):
+                if closed:
+                    pay.close_month(db, {"month": "2030-01", "driver_id": ana})
+                rows = list(xlsx.read_workbook(pay.export_xlsx(db, {"month": "2030-01", "carrier": "Uno SL"})[1]).values())[0]
+                head = next(row for row in rows if "€/t" in row)
+                row = next(row for row in rows if "1111AAA" in row)
+                self.assertEqual([row[head.index(h)] for h in ("Tn", "€/t", "€/t −16 %", "Total", "Total −16 %", "Nota")],
+                                 [25, 26, 21.84, 650, 546, "sin facturar aún · viaje compartido"])
+            pay.cancel_settlement(db, {"id": db.execute("SELECT id FROM pay_settlements WHERE status='Closed'").fetchone()[0]})
             billing.save_split(db, {"order_id": order, "reset": True})
             lines = self.paid(db)
             self.assertEqual((lines[ana]["amount"], lines[ion]["amount"], lines[ion]["by_hand"]), (187.5, 562.5, False))
