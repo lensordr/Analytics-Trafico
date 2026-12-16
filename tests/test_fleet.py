@@ -164,6 +164,24 @@ class FleetTests(unittest.TestCase):
             lines = self.paid(db)
             self.assertEqual((lines[ana]["amount"], lines[ion]["amount"], lines[ion]["by_hand"]), (187.5, 562.5, False))
 
+    def test_the_indexacion_follows_the_split(self):
+        with connect(self.database) as db:
+            order = self.relay(db)
+            for driver in self.drivers:
+                db.execute("UPDATE drivers SET carrier='Uno SL', carrier_id=NULL WHERE id=?", (driver,))
+                pay.save_profile(db, {"driver_id": driver, "pay_type": "autonomo_int", "pct": 16})
+            billing.save_split(db, {"order_id": order, "values": [{"order_id": order, "first": 1, "value": 900},
+                                                                  {"order_id": order, "first": 2, "value": 100}]})
+            billing.create_invoice(db, {"order_ids": [order], "issue_date": "2030-01-31", "vat_type": "es21", "index_pct": 10,
+                                        "index_ids": [order]})
+            groups = {g["driver_id"]: g for g in pay.month_state(db, {"month": "2030-01"})["drivers"]}
+            self.assertEqual([[(r["base"], r["amount"], r["net"]) for r in groups[d]["index"]] for d in self.drivers],
+                             [[(900, 90, 75.6)], [(100, 10, 8.4)]])
+            self.assertEqual([groups[d]["pay"] for d in self.drivers], [831.6, 92.4])
+            _, trucks = self.month(db)
+            self.assertEqual((trucks["1111"]["income"], trucks["2222"]["income"]), (990, 110))
+            self.assertEqual([trucks[p]["costs"]["carrier_pay"] for p in ("1111", "2222")], [831.6, 92.4])
+
     def test_a_split_of_an_oc_with_two_routes(self):
         with connect(self.database) as db:
             first, second = self.trip(db, "08", rate=1000), self.trip(db, "09", truck=1)

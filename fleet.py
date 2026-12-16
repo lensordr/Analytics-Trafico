@@ -289,7 +289,8 @@ def _driver_rows(db, month, work, penalties):
         elif kind == "autonomo_int" and driver_id in closed and profile["extras"] is None:
             due = total  # closed before its % came off every trip: the whole sum was recorded
         elif kind == "autonomo_int":
-            due = sum(pay._net(part["amount"] or 0, pct) for part in parts)
+            due = sum(pay._net(part["amount"] or 0, pct) + pay._net((part["amount"] or 0) * index.get(part["order_id"], 0) / 100, pct)
+                      for part in parts)
         else:
             due = pay.pay_amount(kind, pct, 0, total)[0]
         costs = [("driver" if kind == "employee" else "carrier_pay", cents(due))]

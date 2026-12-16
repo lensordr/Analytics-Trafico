@@ -207,7 +207,8 @@ class LocalAutonomoPayTests(unittest.TestCase):
             billing.create_invoice(db, {"order_ids": [first], "vat_type": "es10", "index_pct": 10, "index_ids": [first],
                                         "issue_date": "2030-01-31"})
             group = self.group(db)
-            self.assertEqual(([l["net"] for l in group["lines"]], group["pay"], group["index"]), ([1778.11, 1848], 3626.11, []))
+            self.assertEqual(([l["net"] for l in group["lines"]], [r["net"] for r in group["index"]], group["pay"]),
+                             ([1778.11, 1848], [177.81], 3803.92))  # the indexación of 211.68 € less 16 % too
             for closed in (False, True):
                 if closed:
                     pay.close_month(db, {"month": "2030-01", "driver_id": self.driver})
@@ -215,8 +216,18 @@ class LocalAutonomoPayTests(unittest.TestCase):
                 self.assertTrue(any("Total −16 %" in row for row in rows))
                 self.assertTrue(any("Autónomo internacional" in str(row[0]) for row in rows if row))
                 self.assertFalse(any("− Remolque (fijo mes)" in row for row in rows))
-                self.assertEqual(next(row for row in rows if "Total a facturar" in row)[-1], 3626.11)
-            self.assertEqual(pay.month_state(db, {"month": "2030-01"})["settlements"][0]["pay"], 3626.11)
+                self.assertEqual(next(row for row in rows if "Total a facturar" in row)[-1], 3803.92)
+            self.assertEqual(pay.month_state(db, {"month": "2030-01"})["settlements"][0]["pay"], 3803.92)
+            self.assertIsNone(self.group(db, "2030-02"))  # the closed indexación is not paid twice
+
+    def test_a_company_driver_gets_no_indexacion(self):
+        with connect(self.database) as db:
+            pay.save_profile(db, {"driver_id": self.driver, "pay_type": "employee", "pct": 16})
+            first = self.trip(db, "07", 1000)
+            billing.create_invoice(db, {"order_ids": [first], "vat_type": "es10", "index_pct": 10, "index_ids": [first],
+                                        "issue_date": "2030-01-31"})
+            group = self.group(db)
+            self.assertEqual((group["index"], group["counted"], group["pay"]), ([], 1000, 160))
 
     def test_indexacion_of_an_invoice_is_paid_less_the_percent(self):
         with connect(self.database) as db:

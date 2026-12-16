@@ -1,7 +1,8 @@
 """Driver pay: what each driver earns in a month from the trips they drove, by pay type.
 
 - Company driver: a % of what was invoiced for their trips (16% unless agreed otherwise).
-- Autónomo internacional: the client's price of each trip less a % (16%), taken off every trip.
+- Autónomo internacional: the client's price of each trip less a % (16%), taken off every trip and
+  off the indexación invoiced to the client on it.
 - Autónomo local: the sum less a % (8%) and a fixed monthly amount (1,000 € trailer).
 
 A trip counts for the driver of each tractor part (a trailer parked for another tractor splits it by loaded km). A trip
@@ -201,7 +202,7 @@ def _printed_orders(printed, current):
 
 def _invoiced_extras(db, month, parts):
     """Indexación and penalizaciones invoiced to the clients in the month (by invoice date), per driver: an autónomo
-    local is paid them in the month they are invoiced. Indexación: per invoice, on the driver's share of the trips that
+    is paid them in the month they are invoiced (an internacional only the indexación). Indexación: per invoice, on the driver's share of the trips that
     invoice indexed (as stored on it). Penalizaciones: per trip, to the trip's driver, count and price as invoiced."""
     amounts = {}
     for part in parts:
@@ -328,7 +329,7 @@ def month_state(db, data):
                                                "carrier": firms.get(driver_id, ""),
                                                **all_profiles.get(driver_id, {}), "lines": []})
         group["workshop"] = jobs
-    # Autónomo local: the indexación and penalizaciones invoiced this month (not paid in a closed record yet).
+    # Autónomos: the indexación (and, local only, penalizaciones) invoiced this month (not paid in a closed record yet).
     # Invoiced in this month, or in an earlier month already closed for the driver (closed before the invoice was
     # made, or a backdated invoice): carried to the first month still open.
     extras, recorded = _invoiced_extras(db, month, parts), _recorded(db)
@@ -340,11 +341,12 @@ def month_state(db, data):
         if row["id"] in counts:  # not invoiced yet: paid when they are invoiced
             pending_penalties[row["driver_id"]] = pending_penalties.get(row["driver_id"], 0) + counts[row["id"]]
     for driver_id, found in extras.items():
-        if driver_id in closed_for or all_profiles.get(driver_id, {}).get("pay_type") != "autonomo_local":
+        if driver_id in closed_for or all_profiles.get(driver_id, {}).get("pay_type") not in PER_ROW:
             continue
+        local = all_profiles[driver_id]["pay_type"] == "autonomo_local"
         invoices, orders = recorded.get(driver_id, (set(), set()))
         index = [r for r in found["index"] if r["invoice_id"] not in invoices and due(driver_id, r)]
-        penalties = _penalty_rows([p for p in found["penalties"] if p["order_id"] not in orders and due(driver_id, p)], month)
+        penalties = _penalty_rows([p for p in found["penalties"] if p["order_id"] not in orders and due(driver_id, p)], month) if local else []
         if not index and not penalties:
             continue
         group = drivers.setdefault(driver_id, {"driver_id": driver_id, "name": names.get(driver_id, "?"),
