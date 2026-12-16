@@ -95,9 +95,10 @@ def _parts(db, month_end):
     merged = billing._merge_load_orders(db, [dict(line, oc=billing.load_order_of(orders[line["order_id"]]))
                                              for line in raw if line["order_id"] in orders])
     oc_line = {order_id: m for m in merged if len(m["order_ids"]) > 1 for order_id in m["order_ids"]}
-    order_km = {}
+    order_km, firsts, splits = {}, {}, billing.stored_splits(db)
     for order_id, order in orders.items():
         rows = stops.get(order_id, [])
+        firsts[order_id] = [(order_id, first) for *_, first, _ in tractor_segments(order, rows)]
         order_km[order_id] = sum(sum(s["leg_km"] or 0 for s in rows if first < s["seq"] <= last)
                                  for *_, first, last in tractor_segments(order, rows))
     # The route price in Tariffs, for trips whose order has no price at all: the order's own tariff (as it is, even
@@ -130,10 +131,15 @@ def _parts(db, month_end):
         parts = tractor_segments(order, rows)
         kms = [sum(s["leg_km"] or 0 for s in rows if first < s["seq"] <= last) for *_, first, last in parts]
         total_km = sum(kms)
+        # The split typed by the office (Billing) instead of the km.
+        typed = splits and billing.split_shares(splits, [key for i in (oc_line[order_id]["order_ids"] if order_id in oc_line
+                                                                       else [order_id]) for key in firsts.get(i, [])])
         for (truck_id, driver_id, start, end, first, last), km in zip(parts, kms):
             if not driver_id or start >= month_end:
                 continue
             share = (km / total_km if len(parts) > 1 and total_km else 1 / len(parts)) * oc_share
+            if typed:
+                share = typed[(order_id, first)]
             amount = line["amount"] * share if line and line["amount"] is not None else None
             basis, rate, from_tariff = (line["basis"], line["rate"], False) if line else ("", None, False)
             if amount is None and line and not rate and not line["price_eur"] and not line["amount_manual"]:
@@ -151,7 +157,7 @@ def _parts(db, month_end):
             result.append({"order_id": order_id, "number": order["number"], "first": first, "driver_id": driver_id,
                            "truck_id": truck_id, "start": start, "end": end, "status": order["status"],
                            "from": line["from"] if line else "", "to": line["to"] if line else "", "km": round(km, 1),
-                           "share": round(share, 4), "amount": round(amount, 2) if amount is not None else None,
+                           "share": round(share, 4), "by_hand": bool(typed), "amount": round(amount, 2) if amount is not None else None,
                            "estimated": estimated, "basis": basis, "from_tariff": from_tariff,
                            "oc": billing.load_order_of(order),
                            "weight_kg": line["weight_kg"] if line else None, "invoiced": bool(line and line["invoice_id"]),
@@ -298,7 +304,7 @@ def month_state(db, data):
         if default <= 0 and not draft and part["start"] < month_start:
             continue
         pct = draft["pct"] if draft else default
-        line = {**{k: part[k] for k in ("order_id", "number", "first", "from", "to", "km", "share", "amount", "status",
+        line = {**{k: part[k] for k in ("order_id", "number", "first", "from", "to", "km", "share", "by_hand", "amount", "status",
                                         "estimated", "basis", "weight_kg", "invoiced", "oc", "from_tariff")},
                 "plate": plates.get(part["truck_id"], ""), "start": stamp(part["start"]), "end": stamp(part["end"]),
                 **{k: part[k] for k in ("day", "material", "client", "rate", "manual", "trailer")},
@@ -552,7 +558,7 @@ def export_xlsx(db, data):
             notes = (["sin facturar aún"] if not l.get("invoiced") else []) + \
                     (["≈ estimado a 24 t (sin peso)"] if l.get("estimated") else []) + \
                     (["precio de la ruta (tarifa)"] if l.get("from_tariff") else []) + \
-                    ([f"{es(round(l['share'] * 100, 2))} % del viaje (km)"] if (l.get("share") or 1) < 1 else []) + \
+                    ([f"{es(round(l['share'] * 100, 2))} % del viaje{'' if l.get('by_hand') else ' (km)'}"] if (l.get("share") or 1) < 1 else []) + \
                     ([f"{es(l['pct'])} % este mes"] if l.get("pct") != 100 else [])
             day = l.get("day") or ""
             rows.append([l.get("oc") or l.get("number", ""), f"{day[8:10]}/{day[5:7]}/{day[:4]}" if day else _es_day(l.get("start")),

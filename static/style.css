@@ -415,3 +415,5 @@ tr.soon .service-bar{color:#f59e0b}tr.overdue .service-bar{color:#d92d20}
 .eta-edit .day-hour{text-align:left}
 /* Complete trip: the office confirms all the pending stops at once (top of the open card). */
 .complete-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px;padding:10px 14px;border:1px solid var(--line);border-radius:9px;font-size:12px}.complete-error{flex-basis:100%;margin:0;color:#a32020;font-weight:600}.complete-error:empty{display:none}
+/* Billing and Driver pay: the price of a trip split between its tractors. */
+.bill-table tr.split-row td{padding-top:0}.split-box{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;padding:8px 12px;background:#f4f7f3;border-radius:8px;font-size:12px}.split-title small{display:block;color:#6b7766}.split-part{display:flex;gap:8px;align-items:center}.split-value{display:flex;gap:4px;align-items:center;white-space:nowrap}.split-box .split-value input{width:100px;padding:5px 6px;border:1px solid #cfd6cb;border-radius:6px;font:inherit;text-align:right}.split-state{margin-left:auto}

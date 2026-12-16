@@ -12,6 +12,7 @@ import billing
 import expenses
 import fleet
 import orders
+import pay
 from storage import connect, initialize
 
 
@@ -92,6 +93,79 @@ class FleetTests(unittest.TestCase):
                                               "lines": [{"concept": "x", "amount": 190}]})
             _, trucks = self.month(db)
             self.assertEqual((trucks["1111"]["income"], trucks["2222"]["income"]), (1035, 675))
+
+    def relay(self, db, rate=1000, basis="trip"):
+        """A trip of 100 km with the first tractor and 300 km with the second one."""
+        order = self.trip(db, "10", rate=rate)
+        db.execute("UPDATE orders SET rate_basis=? WHERE id=?", (basis, order))
+        db.execute("UPDATE order_stops SET seq=3, leg_km=300 WHERE order_id=? AND seq=2", (order,))
+        db.execute("INSERT INTO order_stops (order_id, seq, kind, location_id, planned_at, planned_end_at, handling_hours, leg_km, "
+                   "leg_hours, status, done_at, truck_id, driver_id) SELECT order_id, 2, 'Tractor change', location_id, planned_at, "
+                   "planned_end_at, 0.5, 100, 1, 'Done', done_at, ?, ? FROM order_stops WHERE order_id=? AND seq=1",
+                   (self.trucks[1], self.drivers[1], order))
+        return order
+
+    def paid(self, db):
+        return {g["driver_id"]: g["lines"][0] for g in pay.month_state(db, {"month": "2030-01"})["drivers"]}
+
+    def test_the_office_splits_the_price_between_the_drivers(self):
+        with connect(self.database) as db:
+            order, (ana, ion) = self.relay(db), self.drivers
+            split = lambda first, second: billing.save_split(db, {"order_id": order, "values": [
+                {"order_id": order, "first": 1, "value": first}, {"order_id": order, "first": 2, "value": second}]})
+            line = billing.billing_state(db)["pending"][0]["lines"][0]
+            self.assertEqual(([p["value"] for p in line["split"]["parts"]], line["split"]["by_hand"]), ([250, 750], False))
+            for wrong in ((700, 200), (-1, 1001)):
+                with self.assertRaises(ValueError):
+                    split(*wrong)
+            split(850.5, 149.5)
+            lines = self.paid(db)
+            self.assertEqual((lines[ana]["amount"], lines[ion]["amount"], lines[ana]["by_hand"]), (850.5, 149.5, True))
+            _, trucks = self.month(db)
+            self.assertEqual((trucks["1111"]["to_invoice"], trucks["2222"]["to_invoice"]), (850.5, 149.5))
+            # The client still pays 1000 and the invoice says nothing of the split, which can still change after it.
+            made = billing.create_invoice(db, {"order_ids": [order], "issue_date": "2030-02-01", "vat_type": "es21"})
+            invoice = dict(db.execute("SELECT base, lines FROM invoices WHERE id=?", (made["id"],)).fetchone())
+            self.assertEqual((invoice["base"], "split" in invoice["lines"]), (1000, False))
+            split(0, 1000)
+            _, trucks = self.month(db)
+            self.assertEqual((trucks["1111"]["income"], trucks["2222"]["income"]), (0, 1000))
+            self.assertEqual(dict(db.execute("SELECT base, lines FROM invoices WHERE id=?", (made["id"],)).fetchone()), invoice)
+            split(600, 400)
+            pay.close_month(db, {"month": "2030-01", "driver_id": ana})
+            with self.assertRaisesRegex(ValueError, "closed pay"):
+                split(500, 500)
+            with self.assertRaisesRegex(ValueError, "closed pay"):
+                billing.save_split(db, {"order_id": order, "reset": True})
+
+    def test_a_split_per_tonne_follows_the_weight_and_goes_back_to_km(self):
+        with connect(self.database) as db:
+            order, (ana, ion) = self.relay(db, rate=30, basis="loading_t"), self.drivers
+            billing.save_split(db, {"order_id": order, "values": [{"order_id": order, "first": 1, "value": 26},
+                                                                  {"order_id": order, "first": 2, "value": 4}]})
+            line = billing.save_line(db, {"order_id": order, "weight_kg": 25000})["line"]
+            self.assertEqual((line["split"]["unit"], [p["value"] for p in line["split"]["parts"]]), ("€/t", [26, 4]))
+            lines = self.paid(db)
+            self.assertEqual((lines[ana]["amount"], lines[ion]["amount"]), (650, 100))
+            billing.save_split(db, {"order_id": order, "reset": True})
+            lines = self.paid(db)
+            self.assertEqual((lines[ana]["amount"], lines[ion]["amount"], lines[ion]["by_hand"]), (187.5, 562.5, False))
+
+    def test_a_split_of_an_oc_with_two_routes(self):
+        with connect(self.database) as db:
+            first, second = self.trip(db, "08", rate=1000), self.trip(db, "09", truck=1)
+            db.execute("UPDATE orders SET load_order='77' WHERE id IN (?,?)", (first, second))
+            db.execute("UPDATE orders SET rate=NULL, rate_basis='' WHERE id=?", (second,))
+            db.execute("UPDATE order_stops SET leg_km=100 WHERE seq=2 AND order_id IN (?,?)", (first, second))
+            line = billing.billing_state(db)["pending"][0]["lines"][0]
+            self.assertEqual([p["value"] for p in line["split"]["parts"]], [500, 500])
+            billing.save_split(db, {"order_id": second, "values": [{"order_id": first, "first": 1, "value": 900},
+                                                                   {"order_id": second, "first": 1, "value": 100}]})
+            lines = self.paid(db)
+            self.assertEqual([lines[d]["amount"] for d in self.drivers], [900, 100])
+            billing.create_invoice(db, {"order_ids": [first, second], "issue_date": "2030-02-01", "vat_type": "es21"})
+            _, trucks = self.month(db)
+            self.assertEqual((trucks["1111"]["income"], trucks["2222"]["income"]), (900, 100))
 
     def test_manual_invoice_by_plate_and_the_rest_is_named(self):
         with connect(self.database) as db:

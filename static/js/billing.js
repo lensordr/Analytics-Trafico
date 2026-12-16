@@ -42,7 +42,7 @@ function groupCard(g){const issuer=issuerOf(g.issuer_id),picked=billPicked(g),li
   <button class="btn primary" data-bill="invoice" data-key="${esc(g.key)}" ${g.client_id&&picked.length?'':'disabled'} title="${esc(need||'Make the invoice of the ticked trips')}">Create invoice</button></div>
   ${need?`<p class="bill-need">${esc(need)}</p>`:''}${info?`<p class="bill-info">${esc(info)}</p>`:''}
   <div class="table-wrap"><table class="bill-table"><thead><tr><th class="bill-pick"><input type="checkbox" data-bill-all="${esc(g.key)}" aria-label="Tick all trips" ${ready.length&&picked.length===ready.length?'checked':''} ${ready.length?'':'disabled'}></th><th>Date</th><th>Trip</th><th>Material</th><th class="num">Km</th><th class="num">Weight kg</th><th class="num">Rate</th><th class="num">Total €</th><th class="bill-idx" title="Indexación on this trip">Index.</th></tr></thead>
-  <tbody>${lines.map(l=>billLine(l)+(billEditing.has(l.order_id)?billEditRow(l):'')).join('')}</tbody></table></div></section>`;}
+  <tbody>${lines.map(l=>billLine(l)+(l.split?`<tr class="split-row"><td></td><td colspan="8">${splitHtml(l.split)}</td></tr>`:'')+(billEditing.has(l.order_id)?billEditRow(l):'')).join('')}</tbody></table></div></section>`;}
 // The trip as the invoice prints it: the order's data, or what the office changed for the invoice.
 const billOriginal=l=>{const [tractor,trailer]=String(l.vehicles||l.plate||'').split(' / ');return {day:dayOf(l.day),number:l.number,from:l.from,to:l.to,reference:l.reference||'',unload_reference:l.unload_reference||'',tractor:tractor||'',trailer:trailer||''};};
 const billShown=l=>({...billOriginal(l),...(l.edits||{})});
@@ -64,6 +64,25 @@ function billLine(l){const input=(f,value,attrs='')=>`<input data-bill-field="${
   <td class="num">${l.basis==='hour'?'<small>per hour</small>':input('rate',l.rate,'type="number" min="0" step="0.001" class="bill-num"')}<small>${esc(BILL_BASIS[l.basis]||'no rate')}</small></td>
   <td class="num">${input('amount',l.amount_manual,`type="number" min="0" step="0.01" class="bill-num ${l.amount==null?'need':''}" placeholder="${l.amount==null?'€':esc(Number(l.amount).toFixed(2))}"`)}<small>${l.amount_manual!=null?'typed':l.amount!=null?'from rate':'enter a total'}</small></td>
   <td class="bill-idx"><input type="checkbox" data-bill-indexed="${l.order_id}" aria-label="Indexación on ${esc(v.number)}" ${l.indexed!==false?'checked':''}></td></tr>`;}
+// A trip driven by several tractors: what part of the client's price each driver gets (Driver pay, Result per truck).
+// Never on the invoice. Typing one part moves the rest to the others, so they always add up to the price.
+const splitText=(v,s)=>`${Number(v).toLocaleString('es-ES',{minimumFractionDigits:2,maximumFractionDigits:s.digits})} ${s.unit}`;
+function splitHtml(s){const inputs=s.parts.map((p,n)=>`<label class="split-part"><span><strong>${esc(p.plate)}</strong> ${esc(p.driver)} · ${Math.round(p.km)} km</span><span class="split-value"><input data-split-value="${n}" type="number" min="0" max="${s.total??''}" step="${s.digits===3?'0.001':'0.01'}" value="${p.value==null?'':Number(p.value).toFixed(s.digits===3?3:2)}" ${s.total==null?'disabled':''} aria-label="Part of ${esc(p.plate)} in ${s.unit}"> ${s.unit}</span></label>`).join('');
+  return `<div class="split-box" data-split="${s.order_id}" data-split-data="${esc(JSON.stringify(s))}"><div class="split-title"><strong>Split between drivers</strong><small>${s.total==null?'Enter the price first.':`of ${splitText(s.total,s)} · not on the invoice`}</small></div>${inputs}<div class="split-state">${s.by_hand?'<span class="badge green">set by hand</span> <button type="button" class="link-button" data-split-reset>Back to km</button>':'<small>by km</small>'}</div></div>`;}
+function splitValues(s,n,typed){const k=10**s.digits,total=Math.round(s.total*k),values=s.parts.map(p=>Math.round(p.value*k));values[n]=Math.min(Math.max(Math.round(typed*k)||0,0),total);
+  // The last of the other parts takes the difference; below 0 € the one before it gives the rest.
+  let left=total-values.reduce((a,b)=>a+b,0);for(let i=values.length-1;i>=0&&left;i--){if(i===n)continue;const next=Math.max(0,values[i]+left);left-=next-values[i];values[i]=next;}
+  return s.parts.map((p,i)=>({order_id:p.order_id,first:p.first,value:values[i]/k}));}
+async function saveSplit(box,data){const id=Number(box.dataset.split);
+  try{const result=await api('/api/trip-split-save',{order_id:id,...data});toast(result.message);payData=null;
+    for(const g of billingData?.pending||[])for(const l of g.lines)if((l.order_ids||[l.order_id]).includes(id)&&l.split)l.split=result.split;
+    if(box.closest('#modal')){box.outerHTML=splitHtml(result.split);if(view==='billing'&&billingTab==='pay')await loadPay();}else box.outerHTML=splitHtml(result.split);}
+  catch(error){box.outerHTML=splitHtml(JSON.parse(box.dataset.splitData));toast(error.message,true);}}
+async function openSplit(id){const {split}=await api('/api/trip-split',{order_id:id});showModal(`Split ${split.number}`,`<p class="subtitle">What part of the client's price each driver gets. Their % or deduction is applied to it as always. The invoice does not change.</p>${splitHtml(split)}<div class="form-actions"><button type="button" class="btn" data-action="close">Close</button></div>`,'DRIVER PAY');}
+document.addEventListener('change',event=>{const input=event.target;if(input.dataset?.splitValue===undefined)return;const box=input.closest('[data-split]'),s=JSON.parse(box.dataset.splitData);
+  if(input.value===''){box.outerHTML=splitHtml(s);return;}saveSplit(box,{values:splitValues(s,Number(input.dataset.splitValue),Number(input.value))});});
+document.addEventListener('click',event=>{const el=event.target.closest?.('[data-split-reset],[data-split-open]');if(!el)return;
+  if(el.dataset.splitOpen)openSplit(Number(el.dataset.splitOpen)).catch(error=>toast(error.message,true));else saveSplit(el.closest('[data-split]'),{reset:true});});
 // Save a trip's indexación or printed texts; its group card is drawn again.
 async function billSave(id,data){const result=await api('/api/billing-line',{order_id:id,...data});
   for(const g of billingData.pending){const index=g.lines.findIndex(l=>l.order_id===id);if(index<0)continue;g.lines[index]=result.line;}billRerender(id);}

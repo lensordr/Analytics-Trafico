@@ -664,6 +664,11 @@ def initialize(target):
             id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER NOT NULL REFERENCES orders(id), first_seq INTEGER NOT NULL,
             month TEXT NOT NULL, pct REAL NOT NULL, settlement_id INTEGER REFERENCES pay_settlements(id))""")
         db.execute("CREATE INDEX IF NOT EXISTS pay_allocations_trip ON pay_allocations(order_id, first_seq)")
+        # The price of a trip driven by several tractors, split by the office (billing.save_split) instead of by km:
+        # what each part (its first stop) gets, in € or € per tonne. Only the proportion between the parts is used.
+        db.execute("""CREATE TABLE IF NOT EXISTS part_splits (
+            order_id INTEGER NOT NULL REFERENCES orders(id), first_seq INTEGER NOT NULL, value REAL NOT NULL,
+            PRIMARY KEY (order_id, first_seq))""")
         # Company data of the carriers (autónomos, transport companies): keyed by the name written on the drivers.
         db.execute("""CREATE TABLE IF NOT EXISTS carriers (
             id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, kind TEXT NOT NULL DEFAULT '',

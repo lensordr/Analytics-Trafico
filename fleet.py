@@ -73,7 +73,8 @@ class _Trips:
         self.stops = defaultdict(list)
         for r in db.execute("SELECT * FROM order_stops ORDER BY order_id, seq"):
             self.stops[r["order_id"]].append({k.lower(): r[k] for k in r.keys()})
-        self.km, self.month = {}, {}
+        self.km, self.month, self.splits, self.firsts = {}, {}, {}, defaultdict(list)
+        self.typed = splits = billing.stored_splits(db)
         for order_id, order in self.orders.items():
             parts = defaultdict(float)
             for part in tractor_km(order, self.stops[order_id]):
@@ -81,11 +82,19 @@ class _Trips:
                     parts[part["truck_id"]] += part["km"]
             self.km[order_id] = dict(parts) or {order["truck_id"]: 0}
             loaded = next((s["done_at"] for s in self.stops[order_id] if s["kind"] == "Loading" and s["done_at"]), None)
+            self.splits[order_id] = defaultdict(float)
+            for part in tractor_km(order, self.stops[order_id]):
+                self.firsts[order_id].append((order_id, part["first"]))
+                if part["truck_id"]:
+                    self.splits[order_id][part["truck_id"]] += splits.get(order_id, {}).get(part["first"], 0)
             self.month[order_id] = parse_time(loaded or order["pickup_at"]).astimezone(ZONE).strftime("%Y-%m")
 
-    def share(self, total, order_ids):
-        """[(order id, truck id, cents)] of an amount over the tractors of these orders, by km."""
-        keys = [(o, t, km) for o in order_ids if o in self.km for t, km in self.km[o].items()]
+    def share(self, total, order_ids, by_km=False):
+        """[(order id, truck id, cents)] of an amount over the tractors of these orders: as the office split the trip
+        between its drivers, else by km."""
+        typed = not by_km and billing.split_shares(self.typed, [key for o in order_ids for key in self.firsts.get(o, [])])
+        weights = self.splits if typed else self.km
+        keys = [(o, t, km) for o in order_ids if o in weights for t, km in weights[o].items()]
         return [(o, t, part) for (o, t, _), part in zip(keys, split(total, [km for *_, km in keys]))]
 
 
@@ -120,7 +129,7 @@ def _income(db, trips):
             what = {"invoice": inv["number"], "recharge": bool(inv["carrier_id"]),
                     "label": f"{line.get('number') or line.get('material') or ''}" + (" · penalizaciones" if line.get("penalties") else "")}
             if ids:
-                rows += [{**what, "month": trips.month[o], "truck_id": t, "cents": part} for o, t, part in trips.share(value, ids)]
+                rows += [{**what, "month": trips.month[o], "truck_id": t, "cents": part} for o, t, part in trips.share(value, ids, bool(line.get("penalties")))]
             else:
                 rows.append({**what, "month": str(line.get("day") or inv["issue_date"])[:7],
                              "truck_id": by_plate.get(fuel.plate_key(line.get("plate"))), "cents": value})
@@ -340,7 +349,7 @@ def month_result(db, data):
                 trucks[truck_id]["no_price"] += 1
     for order_id, (amount, done) in penalties.items():
         if not done and trips.month.get(order_id) == month:
-            for _, truck_id, part in trips.share(cents(amount), [order_id]):
+            for _, truck_id, part in trips.share(cents(amount), [order_id], True):
                 if truck_id in trucks:
                     trucks[truck_id]["to_invoice"] += part
     for order_id, parts in trips.km.items():

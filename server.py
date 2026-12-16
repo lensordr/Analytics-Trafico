@@ -55,7 +55,7 @@ TOKEN = secrets.token_urlsafe(32)
 CHANGES = {"n": 0}
 BOOT_ID = secrets.token_hex(4)
 # /maestro/api/pipeline writes only to the separate Maestro database, never to this app's data.
-READ_ONLY_POSTS = {"/login", "/api/fleet-month", "/api/fleet-trend", "/api/fuel", "/api/preview", "/api/clock", "/oauth/register", "/oauth/token", "/oauth/authorize", "/maestro/api/pipeline"}
+READ_ONLY_POSTS = {"/login", "/api/fleet-month", "/api/fleet-trend", "/api/fuel", "/api/trip-split", "/api/preview", "/api/clock", "/oauth/register", "/oauth/token", "/oauth/authorize", "/maestro/api/pipeline"}
 # What the workshop account may save: the km of the oil changes and the month-end km, nothing else.
 # Installable app (PWA): the manifest, its icons and the service worker load before signing in.
 PWA_FILES = ("/manifest.webmanifest", "/sw.js", "/icon-180.png", "/icon-192.png", "/icon-512.png")
@@ -882,6 +882,10 @@ class Handler(BaseHTTPRequestHandler):
                     result = pay.month_state(db,data)
                 elif path == "/api/pay-profile":
                     result = pay.save_profile(db,data)
+                elif path == "/api/trip-split":
+                    result = billing.split_state(db,data)
+                elif path == "/api/trip-split-save":
+                    result = billing.save_split(db,data)
                 elif path == "/api/pay-pct":
                     result = pay.set_line_pct(db,data)
                 elif path == "/api/pay-close":

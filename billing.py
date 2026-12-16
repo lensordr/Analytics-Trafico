@@ -18,6 +18,7 @@ from pathlib import Path
 from carriers import carrier_key
 from common import identity, item, text
 from orders import missing_leg, order_stop_rows, refuse_if_pay_closed, tractor_km
+from storage import begin_write
 from deca import settings as company_settings, _pdf_text, _wrap
 from planner import UTC, ZONE, number, parse_time, stamp
 
@@ -452,12 +453,106 @@ def _lines(db, where, args=(), merge=True):
     return _merge_load_orders(db, result)
 
 
+def stored_splits(db):
+    """{order id: {first stop of the part: value}}: the splits between tractors typed by the office."""
+    found = {}
+    for row in db.execute("SELECT order_id, first_seq, value FROM part_splits"):
+        found.setdefault(row["order_id"], {})[row["first_seq"]] = row["value"]
+    return found
+
+
+def split_shares(splits, parts):
+    """{(order id, first stop): share of the price} of a trip (all the tractor parts of its order, or of every route of
+    its OC) when the office typed its split; None = by km. A split made before the parts changed is not used."""
+    typed = {(order_id, first): value for order_id in {o for o, _ in parts} for first, value in splits.get(order_id, {}).items()}
+    total = sum(typed.values())
+    if set(typed) != set(parts) or total <= 0:
+        return None
+    return {key: value / total for key, value in typed.items()}
+
+
+def trip_split(db, line, splits=None):
+    """How the price of a Billing line is split between its tractors, for Driver pay and Result per truck (never on the
+    invoice): in € per tonne for a price per tonne, else in €. None when one driver did it all."""
+    parts = []
+    for order_id in line["order_ids"]:
+        for part in tractor_km(item(db, "orders", order_id), order_stop_rows(db, order_id)):
+            parts.append({**part, "order_id": order_id})
+    if len({(p["truck_id"], p["driver_id"]) for p in parts}) < 2:
+        return None
+    per_tonne = line["amount_manual"] is None and line["basis"] in ("loading_t", "unloading_t") and (line["rate"] or 0) > 0
+    total, digits = (line["rate"], 3) if per_tonne else (line["amount"], 2)
+    typed = split_shares(stored_splits(db) if splits is None else splits, [(p["order_id"], p["first"]) for p in parts])
+    km = sum(p["km"] for p in parts)
+    names = {r["id"]: r["name"] for r in db.execute("SELECT id, name FROM drivers")}
+    plates = {r["id"]: r["plate"] for r in db.execute("SELECT id, plate FROM trucks")}
+    left, shown = total, []
+    for n, p in enumerate(parts):
+        share = typed[(p["order_id"], p["first"])] if typed else p["km"] / km if km else 1 / len(parts)
+        value = None if total is None else round(left if n == len(parts) - 1 else total * share, digits)
+        left = None if total is None else left - value
+        shown.append({"order_id": p["order_id"], "first": p["first"], "plate": plates.get(p["truck_id"], "—"),
+                      "driver": names.get(p["driver_id"], ""), "km": p["km"], "value": value})
+    return {"order_id": line["order_id"], "number": line["number"], "unit": "€/t" if per_tonne else "€", "digits": digits,
+            "total": total, "by_hand": bool(typed), "parts": shown}
+
+
+def _split_line(db, order_id):
+    order = item(db, "orders", order_id)
+    oc = load_order_of(order)
+    lines = _lines(db, "o.status!='Cancelled' AND (o.load_order=? OR o.number=?)", (oc, oc)) if oc else \
+        _lines(db, "o.id=?", (order["id"],))
+    return next((l for l in lines if order["id"] in l["order_ids"]), None)
+
+
+def split_state(db, data):
+    """The split of one trip, to change it from Driver pay (also after its invoice is made)."""
+    line = _split_line(db, data.get("order_id"))
+    split = trip_split(db, line) if line else None
+    if not split:
+        raise ValueError("This trip has only one driver: there is nothing to split.")
+    return {"split": split}
+
+
+def save_split(db, data):
+    """What part of the client's price each tractor of a trip gets (`values`: one per part, adding up to the price), or
+    back to the split by km (`reset`). The invoice and the client's price do not change."""
+    line = _split_line(db, data.get("order_id"))
+    split = trip_split(db, line) if line else None
+    if not split:
+        raise ValueError("This trip has only one driver: there is nothing to split.")
+    refuse_if_pay_closed(db, line["order_ids"])
+    values = {}
+    if not data.get("reset"):
+        if line.get("wait"):
+            raise ValueError(f"{line['number']}: {line['wait']}. Split it when the whole trip is delivered.")
+        if split["total"] is None:
+            raise ValueError(f"{line['number']} has no price yet: enter it first.")
+        for part in data.get("values") if isinstance(data.get("values"), list) else []:
+            if not isinstance(part, dict):
+                raise ValueError("Enter the part of each tractor.")
+            values[(part.get("order_id"), part.get("first"))] = round(number(part, "value", None, 0, 1000000), split["digits"])
+        if set(values) != {(p["order_id"], p["first"]) for p in split["parts"]}:
+            raise ValueError(f"The tractors of {line['number']} changed meanwhile. Refresh and try again.")
+        total = round(split["total"], split["digits"])
+        if abs(sum(values.values()) - total) > 0.5 * 10 ** -split["digits"]:
+            raise ValueError(f"The parts must add up to {total:g} {split['unit']}, the price of the trip.")
+    begin_write(db)
+    db.execute(f"DELETE FROM part_splits WHERE order_id IN ({','.join('?' * len(line['order_ids']))})", line["order_ids"])
+    for (order_id, first), value in values.items():
+        db.execute("INSERT INTO part_splits (order_id, first_seq, value) VALUES (?,?,?)", (order_id, first, value))
+    return {"split": trip_split(db, line),
+            "message": f"{line['number']}: " + ("split between the drivers saved." if values else "split by km again.")}
+
+
 def billing_state(db, data=None):
     """Pending groups (client + half month, 1–15 and 16–end; split by issuer when an autónomo issues its own) and the
     invoices, for the Billing page."""
     all_issuers = issuers(db)
-    groups = {}
+    groups, splits = {}, stored_splits(db)
     for line in _lines(db, "o.status='Completed' AND o.invoice_id IS NULL"):
+        if not line.get("wait") and (line["parts"] or len(line["order_ids"]) > 1):
+            line["split"] = trip_split(db, line, splits)
         issuer = _issuer_for(line["carrier"], all_issuers)
         key = (line["client_id"] or 0, line["period"], issuer["id"], line["loading_id"] if line["by_loading"] else 0)
         group = groups.setdefault(key, {"key": "_".join(map(str, key)), "client_id": line["client_id"], "client": line["client"],
@@ -679,6 +774,8 @@ def save_line(db, data):
             db.execute("UPDATE orders SET " + ",".join(f"{key}=?" for key in changes) + " WHERE id=?",
                        (*changes.values(), target))
     line = next(l for l in load() if order["id"] in l["order_ids"])
+    if not line.get("wait") and (line["parts"] or len(line["order_ids"]) > 1):
+        line["split"] = trip_split(db, line)
     return {"line": line, "message": f"{line['number']} saved."}
 
 
