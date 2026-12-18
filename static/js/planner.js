@@ -140,12 +140,17 @@ function plannerSide(){const o=state.orders.find(x=>x.id===plannerSel);if(!o)ret
 const ptMovable=o=>o.status!=='Cancelled'&&!o.invoice_id;
 // The cards flow one after the other (no hours), so there is nothing to place.
 function placeTimeline(){}
-// The load a new trip at `at` follows on this tractor: its unloading is where the truck is.
-function ptPrevious(truckId,at){return state.orders.filter(o=>o.truck_id===truckId&&o.status!=='Cancelled'&&Date.parse(o.pickup_at)<=at).sort((a,b)=>Date.parse(b.pickup_at)-Date.parse(a.pickup_at))[0];}
-// A new load on a row goes after the tractor's other trips of the day (the app sets its hour).
+// The tractor's last part of a trip started by that moment, also a part it took over at a tractor change
+// (that trip is on the other tractor's name): the next load starts there, with the trailer it has then.
+function ptLastPart(truckId,at){let best=null;for(const o of state.orders){if(o.status==='Cancelled')continue;const parts=orderParts(o);
+  for(const p of parts){if(p.truck_id!==truckId||Date.parse(p.start)>at)continue;const end=Date.parse(p.end)||Date.parse(p.start);if(!best||end>best.end)best={o,p,end,last:p===parts.at(-1)};}}return best;}
+// A new load on a row goes after the tractor's other trips of the day (the app sets its hour). Same trailer as "+ next":
+// the one it has at the end of that part (after any trailer swap); a part it handed over leaves it with its own trailer.
 function planSlot(track){const t=state.trucks.find(v=>v.id===Number(track.dataset.truck));if(!t)return;
-  const prev=ptPrevious(t.id,dispatchInputInstant(selectedDay+'T23:59'));
-  openOrder({truck_id:t.id,driver_id:prev?.driver_id||t.driver_id,trailer_id:prev?.trailer_id||t.trailer_id,trailer:prev?.trailer,loading_id:prev?.unloading_id||t.location_id||'',pickup_at:selectedDay,timing:'manual'});}
+  const prev=ptLastPart(t.id,dispatchInputInstant(selectedDay+'T23:59')),o=prev?.o,p=prev?.p;
+  const trailerId=prev?(prev.last?finalTrailerId(o):t.trailer_id):t.trailer_id,trailer=(state.trailers||[]).find(x=>x.id===trailerId)?.plate||(prev?.last&&trailerId===o.trailer_id?o.trailer:'');
+  const loading=prev?(partStops(o,p).at(-1)?.location_id||o.unloading_id):t.location_id;
+  openOrder({truck_id:t.id,driver_id:(prev&&(p.driver_id||(p.first===1?o.driver_id:'')))||t.driver_id,trailer_id:trailerId||'',trailer,loading_id:loading||'',pickup_at:selectedDay,timing:'manual'});}
 // Drag a card left/right among the tractor's cards of the day: it takes that place, freehand. Only the order of
 // the cards is saved; the times stay as they are (change them in the details or with the day buttons).
 document.addEventListener('pointerdown',event=>{const el=event.target.closest?.('.pt-trip[data-drag]');if(!el||event.button!==0||event.target.closest('.pt-x'))return;
