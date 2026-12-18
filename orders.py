@@ -910,7 +910,8 @@ def create_order(db, data):
     price = order_price(db, data, stops)
     lh, uh = stops[0]["handling_hours"], stops[-1]["handling_hours"]
     loading, unloading = stops[0]["location"], stops[-1]["location"]
-    later_driver_orders = db.execute("SELECT * FROM orders WHERE driver_id=? AND status!='Cancelled' AND id!=?", (driver["id"],data.get("id",0))).fetchall()
+    # Completed later orders are history: their clock no longer changes, so they never block an edit.
+    later_driver_orders = db.execute("SELECT * FROM orders WHERE driver_id=? AND status NOT IN ('Cancelled','Completed') AND id!=?", (driver["id"],data.get("id",0))).fetchall()
     if any(parse_time(row["pickup_at"]) >= parse_time(plan["available_at"]) and uses_rules(row["plan"]) for row in later_driver_orders):
         raise ValueError("This driver already has a later order. Add jobs chronologically, or cancel and recreate later orders so their driving clocks stay consistent.")
     values = {"truck_id":truck["id"],"driver_id":driver["id"],"plate":truck["plate"],
@@ -927,7 +928,7 @@ def create_order(db, data):
         existing = item(db,"orders",data["id"])
         if existing["status"] != "Planned":
             raise ValueError("Only planned orders can be edited. Once a stop is confirmed, undo the confirmation first.")
-        later = db.execute("SELECT * FROM orders WHERE driver_id=? AND id!=? AND status!='Cancelled'", (existing["driver_id"],existing["id"])).fetchall()
+        later = db.execute("SELECT * FROM orders WHERE driver_id=? AND id!=? AND status NOT IN ('Cancelled','Completed')", (existing["driver_id"],existing["id"])).fetchall()
         if any(parse_time(row["pickup_at"]) >= parse_time(existing["available_at"]) and uses_rules(row["plan"]) for row in later):
             raise ValueError("Later orders depend on this driver's clock. Cancel those orders before editing this one.")
         order_id = existing["id"]

@@ -1588,6 +1588,14 @@ class DispatchTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"Add jobs chronologically"):
                 app.create_order(db,self.payload)
 
+    def test_completed_later_order_does_not_block_earlier_edit(self):
+        with connect(self.database) as db:
+            later=app.create_order(db,{**self.payload,"pickup_at":"2030-01-14T08:00","driving_hours":1,"distance_km":50})
+        with connect(self.database) as db:
+            db.execute("UPDATE orders SET status='Completed' WHERE id=?",(later,))
+        with connect(self.database) as db:
+            self.assertTrue(app.create_order(db,self.payload))
+
     def test_here_route_profile_and_units(self):
         with patch.object(app.routing,"request",return_value={"routes":[{"sections":[{"summary":{"length":123000,"duration":7200}}]}]}) as request:
             route=app.routing.truck_route({"lat":1,"lon":2},{"lat":3,"lon":4},{"height":4,"width":2.55,"length":16.5,"weight":40000,"trailer":"TR"},"2030-01-07T09:00+01:00")
