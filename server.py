@@ -9,6 +9,7 @@ import secrets
 import socket
 import sys
 import sqlite3
+import threading
 import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -47,6 +48,7 @@ from nextloads import next_loads
 from orders import cancel_order, repeat_pickup, assign_tractor, change_trailer, overlap_warning, park_after_stop, relay_picked_up, set_card_order, edit_order_data, save_observations, build_plan, carry_clock, create_order, complete_order, set_stop_status, update_stop_eta, uses_rules, move_order, order_overlaps, overlap_map
 from planner import UTC, ZONE, parse_time, stamp
 from storage import TursoReplica, backup_to, connect, health_problem, rows
+from storage import WRITES as STORAGE_WRITES
 from upcoming import weekly_availability
 
 ROOT = Path(__file__).resolve().parent
@@ -54,8 +56,14 @@ TOKEN = secrets.token_urlsafe(32)
 # Saved changes since the server started (see /api/changes); BOOT_ID tells the pages the server restarted.
 CHANGES = {"n": 0}
 BOOT_ID = secrets.token_hex(4)
+# The office data (/api/state), built once and shared by every open page: after a save each page asks for it again,
+# and building it for each page one after another made saves and Billing wait. Built again after a save made through
+# this server, and at least every STATE_MAX_AGE seconds (another copy of the app, e.g. the office PC, may have saved).
+STATE_MAX_AGE = 20
+STATE_CACHE = {"key": None, "at": 0.0, "body": b"", "hash": ""}
+STATE_LOCK = threading.Lock()
 # /maestro/api/pipeline writes only to the separate Maestro database, never to this app's data.
-READ_ONLY_POSTS = {"/login", "/api/fleet-month", "/api/fleet-trend", "/api/fuel", "/api/trip-split", "/api/preview", "/api/clock", "/oauth/register", "/oauth/token", "/oauth/authorize", "/maestro/api/pipeline"}
+READ_ONLY_POSTS = {"/login", "/api/billing", "/api/fleet-month", "/api/fleet-trend", "/api/fuel", "/api/trip-split", "/api/preview", "/api/clock", "/oauth/register", "/oauth/token", "/oauth/authorize", "/maestro/api/pipeline"}
 # What the workshop account may save: the km of the oil changes and the month-end km, nothing else.
 # Installable app (PWA): the manifest, its icons and the service worker load before signing in.
 PWA_FILES = ("/manifest.webmanifest", "/sw.js", "/icon-180.png", "/icon-192.png", "/icon-512.png")
@@ -324,6 +332,34 @@ class Handler(BaseHTTPRequestHandler):
                                 "count": len(autobackup.files(folder)) if folder else 0}
         state["role"] = "dispatcher"
         return state
+
+    def shared_state(self):
+        """The office data as JSON bytes and their hash, from the cache when nothing was saved since."""
+        with STATE_LOCK:  # pages asking at the same time wait for one build instead of each making its own
+            key = (STORAGE_WRITES["n"], id(self.server.database), str(self.server.database))
+            if STATE_CACHE["key"] != key or time.monotonic() - STATE_CACHE["at"] > STATE_MAX_AGE:
+                body = json.dumps(self.dispatcher_state(), ensure_ascii=False, default=str).encode()
+                STATE_CACHE.update(key=key, at=time.monotonic(), body=body, hash=hashlib.sha1(body).hexdigest())
+            return STATE_CACHE["body"], STATE_CACHE["hash"]
+
+    def send_state(self):
+        body, digest = self.shared_state()
+        extra = {"token": TOKEN, "auth": self.auth.enabled, "user": self.auth.user(self.headers.get("Cookie")) or "",
+                 "here_configured": routing.configured(), "timezone": "Europe/Madrid",
+                 "storage": "turso" if isinstance(self.server.database, TursoReplica) else "sqlite"}
+        extra_json = json.dumps(extra, ensure_ascii=False, sort_keys=True)
+        # Unchanged data (the page asks every minute): answer "304 Not Modified" without sending it again.
+        tag = '"' + hashlib.sha1((digest + extra_json).encode()).hexdigest()[:24] + '"'
+        if self.headers.get("If-None-Match") == tag:
+            self.send_response(304)
+            self.send_header("ETag", tag)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return
+        extra["now"] = stamp(datetime.now(UTC))
+        # The shared JSON object with this page's own fields added at its end (no second copy of the 3-4 MB of data).
+        tail = json.dumps(extra, ensure_ascii=False).encode()
+        return self.send_body(200, body[:-1] + b"," + tail[1:], headers={"ETag": tag})
 
     def service_state(self):
         with connect(self.server.database) as db:
@@ -625,8 +661,10 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 return self.send_body(404, {"error": "No map tile"})
             return self.send_body(200, body, "image/png", {"Cache-Control": "private, max-age=604800"})
+        if path == "/api/state" and not self.service_user():
+            return self.send_state()
         if path == "/api/state":
-            state = self.service_state() if self.service_user() else self.dispatcher_state()
+            state = self.service_state()
             state.update(token=TOKEN,auth=self.auth.enabled,user=self.auth.user(self.headers.get("Cookie")) or "",here_configured=routing.configured(),timezone="Europe/Madrid",
                          storage="turso" if isinstance(self.server.database,TursoReplica) else "sqlite")
             # Unchanged data (the page asks every minute): answer "304 Not Modified" without sending it again.

@@ -11,6 +11,9 @@ import time
 
 from planner import parse_time
 
+# Saves committed by this server process: a cached copy of the data made before a save is out of date.
+WRITES = {"n": 0}
+
 
 class TursoReplica:
     """One shared libsql connection to a local replica file that syncs with Turso.
@@ -98,6 +101,8 @@ class TursoReplica:
                 raise
             if db.direct:
                 self.sync()
+            if db.wrote:
+                WRITES["n"] += 1
 
     def __str__(self):
         return f"Turso ({self.url}) via local replica {self.local_path.name}"
@@ -322,6 +327,8 @@ def connect(target, fresh=False):
     try:
         yield db
         db.commit()
+        if db.total_changes:
+            WRITES["n"] += 1
     except Exception:
         db.rollback()
         raise

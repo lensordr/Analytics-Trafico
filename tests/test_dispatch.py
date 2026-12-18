@@ -1637,6 +1637,9 @@ class DispatchTests(unittest.TestCase):
             request=Request(url+"/api/trailers",data=json.dumps({"plate":"HTTP-TRAILER"}).encode(),headers={"X-CSRF-Token":state["token"],"Content-Type":"application/json"})
             with urlopen(request) as response:
                 self.assertTrue(json.load(response)["id"])
+            # The shared copy of the data is made again after a save: the new trailer is there at once.
+            with urlopen(url+"/api/state") as response:
+                self.assertIn("HTTP-TRAILER",[t["plate"] for t in json.load(response)["trailers"]])
             with self.assertRaises(HTTPError) as err:
                 urlopen(Request(url+"/api/orders",data=b"{}"))
             self.assertEqual(err.exception.code,403)
