@@ -82,6 +82,29 @@ class PayExportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no trips"):
                 pay.export_xlsx(db, {"month": "2030-01", "carrier": "Firma Dos"})
 
+    def test_excel_of_one_company_driver(self):
+        with connect(self.database) as db:
+            mate = app.save_master(db, "drivers", {"name": "Mate Driver", "carrier": "MalcomTrans"})
+            db.execute("UPDATE drivers SET carrier='MalcomTrans' WHERE id=?", (self.driver,))
+            db.execute("UPDATE trucks SET plate='AUTO-001' WHERE id=?", (self.truck,))
+            pay.save_profile(db, {"driver_id": self.driver, "pay_type": "employee", "pct": 16, "monthly_fixed": 0})
+            pay.save_profile(db, {"driver_id": mate, "pay_type": "employee", "pct": 16, "monthly_fixed": 0})
+            self.trip(db, rate_basis="trip", rate=1000)
+            name, body = pay.export_xlsx(db, {"month": "2030-01", "carrier": "MalcomTrans", "driver_id": str(self.driver)})
+            self.assertEqual(name, "Viajes-2030-01-Auto-Driver-MalcomTrans.xlsx")
+            rows = list(xlsx.read_workbook(body).values())[0]
+            text = " ".join(str(cell) for row in rows for cell in row if cell is not None)
+            self.assertIn("Viajes de enero 2030 · Auto Driver · MalcomTrans", text)
+            self.assertNotIn("Facturar a", text)
+            self.assertEqual(next(row for row in rows if "16 % de la suma" in row)[-1], 160)
+            self.assertEqual(next(row for row in rows if "Total a pagar" in row)[-1], 160)
+            pay.close_month(db, {"month": "2030-01", "driver_id": self.driver})  # closed: still there, with the pay
+            rows = list(xlsx.read_workbook(pay.export_xlsx(db, {"month": "2030-01", "carrier": "MalcomTrans",
+                                                                "driver_id": str(self.driver)})[1]).values())[0]
+            self.assertEqual(next(row for row in rows if "Total a pagar" in row)[-1], 160)
+            with self.assertRaisesRegex(ValueError, "no trips"):  # the other driver had no trip
+                pay.export_xlsx(db, {"month": "2030-01", "carrier": "MalcomTrans", "driver_id": str(mate)})
+
 
     def test_excel_shows_the_weight_typed_in_the_app(self):
         with connect(self.database) as db:
