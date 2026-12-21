@@ -110,6 +110,22 @@ function parkedAssign(orderId,seq){const o=state.orders.find(x=>x.id===Number(or
     +`<div class="field"><label>Driver</label><select data-relay-driver><option value="">Tractor's driver</option>${state.drivers.filter(d=>d.active).map(d=>`<option value="${d.id}" ${d.id===s.driver_id?'selected':''}>${esc(d.name)} · ${esc(d.carrier)}</option>`).join('')}</select></div>`
     +`<div class="field"><label>Pickup day</label><input type="date" data-relay-pickup value="${dayOf(s.pickup_at||(s.status==='Done'?dispatchStamp(Date.now()):s.planned_end_at))}"></div></div>`
     +`<div class="form-actions"><button type="button" class="btn" data-action="close">Cancel</button><button type="button" class="btn primary" data-action="assign-tractor" data-id="${o.id}" data-seq="${s.seq}" data-back="1">Save</button></div></div>`,'PARKED TRAILERS');}
+// A tractor takes a parked trailer now (/api/hitch-trailer); the trailer it had stays parked there.
+function parkedHitch(trailerId){const t=(state.trailers||[]).find(x=>x.id===Number(trailerId));if(!t)return;const place=getLocation(t.parked_location_id);
+  showModal('Attach tractor',`<div class="hitch-edit">${notice(`<strong>${esc(t.plate)}</strong> · parked at ${esc(placeLabel(place))}${t.parked_at?' since '+formatDate(t.parked_at):''}.<br>The tractor takes it now. If the tractor has a trailer, that one stays parked here.`)}`
+    +`<div class="form-grid">${searchSelectField('Tractor','hitch_truck',state.trucks.filter(k=>k.active&&!k.archived_at).map(k=>({id:k.id,label:k.plate,hint:[state.drivers.find(d=>d.id===k.driver_id)?.name,k.trailer?'has '+k.trailer:'no trailer'].filter(Boolean).join(' · ')})),'',{empty:'Not chosen yet',placeholder:'Search a tractor…'})}</div>`
+    +`<div class="form-actions"><button type="button" class="btn" data-action="close">Cancel</button><button type="button" class="btn primary" data-action="hitch-trailer" data-id="${t.id}">Attach</button></div></div>`,'PARKED TRAILERS');}
+// Trailers on a tractor now: each can be left at the base (/api/park-truck-trailer).
+let parkedTruckQuery='';
+function trailersOnTractors(){const base=homeBase(),q=searchNorm(parkedTruckQuery);
+  const list=state.trucks.filter(k=>k.active&&!k.archived_at&&k.trailer_id).map(k=>({k,driver:state.drivers.find(d=>d.id===k.driver_id),trailer:(state.trailers||[]).find(x=>x.id===k.trailer_id)}))
+    .filter(x=>!q||searchNorm([x.k.plate,x.trailer?.plate||x.k.trailer,x.driver?.name].join(' ')).includes(q)).sort((a,b)=>a.k.plate.localeCompare(b.k.plate));
+  const row=x=>`<tr><td><strong>${esc(x.trailer?.plate||x.k.trailer||'?')}</strong></td><td><strong>${esc(x.k.plate)}</strong><small>${esc(x.driver?.name||'No driver')}</small></td>
+    <td>${base?`<button type="button" class="btn small" data-action="park-truck-trailer" data-id="${x.k.id}">🅿 Park at ${esc(base.company)}</button>`:'<small>Set the home base in Settings</small>'}</td></tr>`;
+  return `<section class="panel parked-section"><h2>On a tractor <small>${list.length}</small></h2><p class="subtitle">The trailer each tractor has now. Park it at the base and the tractor stays without a trailer.</p>
+    <div class="field nearby-search"><label for="parked-truck-search">Search</label><input id="parked-truck-search" type="search" value="${esc(parkedTruckQuery)}" placeholder="Tractor, trailer or driver…" autocomplete="off"></div>
+    ${list.length?`<div class="table-scroll"><table class="clients-table parked-table"><thead><tr><th>Trailer</th><th>Tractor · driver</th><th></th></tr></thead><tbody>${list.map(row).join('')}</tbody></table></div>`:'<p class="subtitle">None.</p>'}</section>`;}
+document.addEventListener('input',event=>{if(event.target.id!=='parked-truck-search')return;parkedTruckQuery=event.target.value;clearTimeout(filterTimer);filterTimer=setTimeout(()=>{render();const el=$('#parked-truck-search');if(el){el.focus();el.setSelectionRange(el.value.length,el.value.length);}},200);});
 function parkedTrailersView(){const all=parkedTrailers().filter(x=>(!parkedDay||dayOf(x.at)===parkedDay)&&(!parkedBy||parkedWho(x)===parkedBy)),when=s=>s?formatDate(s):'';
   const stopsText=(stops,empty)=>stops.length?stops.map(x=>`<div>${esc(getLocation(x.location_id)?.city||'?')}<small>${x.status==='Done'?'✓ '+when(x.done_at):stopDate(x)}</small></div>`).join(''):`<small>${empty}</small>`;
   const who=v=>v?`<strong>${esc(v.plate)}</strong><small>${esc(v.driver_name)}</small>`:'<small>—</small>';
@@ -119,10 +135,11 @@ function parkedTrailersView(){const all=parkedTrailers().filter(x=>(!parkedDay||
     <td>${stopsText(x.loads,'—')}${x.loadedBy?`<small>by ${esc(x.loadedBy.plate)} · ${esc(x.loadedBy.driver_name)}</small>`:''}</td>
     <td>${who(x.leftBy)}</td>
     <td>${stopsText(x.to,'—')}</td>
-    <td>${x.taker?`${who(x.taker)}<small>${x.when==='past'?'took it ':'takes it '}${when(x.takeAt)}</small>`:x.o&&x.s?'<span class="need-tractor">No tractor yet</span>':'<small>—</small>'}${x.when==='now'&&x.o&&x.s?`<button type="button" class="btn small ${x.taker?'':'primary'} parked-assign" data-action="parked-assign" data-id="${x.o.id}" data-seq="${x.s.seq}">⛟ ${x.taker?'Change tractor':'Assign tractor'}</button>`:''}</td></tr>`;
+    <td>${x.taker?`${who(x.taker)}<small>${x.when==='past'?'took it ':'takes it '}${when(x.takeAt)}</small>`:x.o&&x.s?'<span class="need-tractor">No tractor yet</span>':'<small>—</small>'}${x.when==='now'&&x.o&&x.s?`<button type="button" class="btn small ${x.taker?'':'primary'} parked-assign" data-action="parked-assign" data-id="${x.o.id}" data-seq="${x.s.seq}">⛟ ${x.taker?'Change tractor':'Assign tractor'}</button>`:''}${x.when==='now'&&!x.s&&x.trailer.id?`<button type="button" class="btn small primary parked-assign" data-action="parked-hitch" data-id="${x.trailer.id}">🔗 Attach tractor</button>`:''}</td></tr>`;
   const section=(k,title,help)=>{const items=all.filter(x=>x.when===k);if(k==='past')items.reverse();
     return `<section class="panel parked-section"><h2>${title} <small>${items.length}</small></h2><p class="subtitle">${help}</p>${items.length?`<div class="table-scroll"><table class="clients-table parked-table"><thead><tr><th>Trailer · trip</th><th>Parked at</th><th>Loaded</th><th>Left by</th><th>Goes to</th><th>Picked up by</th></tr></thead><tbody>${items.map(row).join('')}</tbody></table></div>`:'<p class="subtitle">None.</p>'}</section>`;};
   return parkedFilters(parkedTrailers())+section('now','🅿 Parked now','Click a row to open the trip: choose the tractor that takes the trailer on, or confirm the pickup.')
+    +trailersOnTractors()
     +section('soon','To be parked','Trips planned to leave their trailer for another tractor.')
     +section('past','Picked up · last 30 days','Who left each trailer, and who took it on.');}
 // The selected trip: its stops and what can be done now.

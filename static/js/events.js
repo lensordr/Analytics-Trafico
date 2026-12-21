@@ -100,6 +100,9 @@ document.addEventListener('click',async event=>{const nav=event.target.closest('
   if(action==='carrier-edit'){openCarrier(button.dataset.name);return;}
   if(action==='carrier-delete'){if(!window.confirm('Remove the saved company data? The drivers keep their carrier name.'))return;const result=await api('/api/carrier-delete',{id:Number(id)});$('#modal').close();await refresh();toast(result.message);return;}
   if(action==='parked-assign'){parkedAssign(id,button.dataset.seq);return;}
+  if(action==='parked-hitch'){parkedHitch(id);return;}
+  if(action==='hitch-trailer'){const truck=button.closest('.hitch-edit').querySelector('[data-search-select="hitch_truck"] [data-search-hidden]')?.value;if(!truck){toast('Choose the tractor.',true);return;}const result=await api('/api/hitch-trailer',{trailer_id:Number(id),truck_id:Number(truck)});await refresh();$('#modal').close();render();toast(result.message);return;}
+  if(action==='park-truck-trailer'){const k=state.trucks.find(x=>x.id===Number(id)),base=homeBase();if(!k||!confirm(`Park ${k.trailer||'the trailer'} of ${k.plate} at ${base?.company||'the base'}?`))return;const result=await api('/api/park-truck-trailer',{truck_id:k.id,location_id:base?.id||null});await refresh();render();toast(result.message);return;}
   if(action==='parked-clear'){parkedDay='';parkedBy='';render();return;}
   if(action==='relay-take'){const f=button.closest('form'),r=f?._relay;if(!r)return;const truck=f.elements.truck_id.value;if(!truck)throw new Error('Choose the tractor first.');
     const at=f.elements.pickup_at?.value||'',pickup=at&&dispatchInputInstant(at)>=Date.parse(r.left)?at:null;

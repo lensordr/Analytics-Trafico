@@ -39,7 +39,7 @@ from driverlinks import driver_deca, driver_link, driver_order, eta_reports, lin
 from itv import delete_itv, import_itv, save_itv
 from carriers import carrier_rows, delete_carrier, save_carrier
 import workshop
-from masters import archive_master, restore_master, save_km_list, save_master, service_done, set_truck_order
+from masters import archive_master, hitch_trailer, park_truck_trailer, restore_master, save_km_list, save_master, service_done, set_truck_order
 from materials import delete_material, save_material
 from tariffs import basis_warning, delete_tariff, save_tariff
 import photos
@@ -932,6 +932,10 @@ class Handler(BaseHTTPRequestHandler):
                     result = pay.cancel_settlement(db,data,self.auth.user(self.headers.get("Cookie")) or "")
                 elif path == "/api/invoice-cancel":
                     result = billing.cancel_invoice(db,data,self.auth.user(self.headers.get("Cookie")) or "")
+                elif path == "/api/hitch-trailer":
+                    result = hitch_trailer(db,data)
+                elif path == "/api/park-truck-trailer":
+                    result = park_truck_trailer(db,data)
                 elif path == "/api/truck-order":
                     result = set_truck_order(db,data)
                 elif path == "/api/card-order":

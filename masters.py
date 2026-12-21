@@ -192,6 +192,51 @@ def set_truck_order(db, data):
     return {"message": "Order of the tractors saved."}
 
 
+def hitch_trailer(db, data):
+    """Parked trailers tab: a tractor takes a parked trailer. The trailer it had stays where the new one was parked."""
+    trailer = item(db, "trailers", data.get("trailer_id")) if str(data.get("trailer_id") or "").isdigit() else None
+    truck = item(db, "trucks", data.get("truck_id")) if str(data.get("truck_id") or "").isdigit() else None
+    if not trailer or trailer.get("archived_at") or not trailer.get("active"):
+        raise ValueError("Choose a parked trailer.")
+    if not truck or truck.get("archived_at") or not truck.get("active"):
+        raise ValueError("Choose an active tractor.")
+    if truck.get("trailer_id") == trailer["id"]:
+        return {"message": f"{trailer['plate']} is already on {truck['plate']}."}
+    place = item(db, "locations", trailer["parked_location_id"]) if trailer.get("parked_location_id") else None
+    old = item(db, "trailers", truck["trailer_id"]) if truck.get("trailer_id") else None
+    others = [row["plate"] for row in db.execute("SELECT plate FROM trucks WHERE trailer_id=? AND id!=?", (trailer["id"], truck["id"]))]
+    now = stamp(datetime.now(UTC).replace(second=0, microsecond=0))
+    notes = [f"{trailer['plate']} is now on {truck['plate']}."]
+    if others:
+        notes.append(f"{', '.join(others)} now {'has' if len(others) == 1 else 'have'} no trailer.")
+    if old and place:
+        notes.append(f"{old['plate']} stays parked in {place['city']} ({place['company']}).")
+    elif old:
+        notes.append(f"{old['plate']} has no position now: set where it is under Trailers.")
+    db.execute("UPDATE trucks SET trailer_id=NULL, trailer='' WHERE trailer_id=? AND id!=?", (trailer["id"], truck["id"]))
+    db.execute("UPDATE trucks SET trailer_id=?, trailer=? WHERE id=?", (trailer["id"], trailer["plate"], truck["id"]))
+    db.execute("UPDATE trailers SET parked_location_id=NULL, parked_at=NULL WHERE id=?", (trailer["id"],))
+    if old and place:
+        db.execute("UPDATE trailers SET parked_location_id=?, parked_at=? WHERE id=?", (place["id"], now, old["id"]))
+    return {"message": " ".join(notes)}
+
+
+def park_truck_trailer(db, data):
+    """Parked trailers tab: the trailer of a tractor is left at the base (or another place); the tractor goes solo."""
+    from nextloads import home_base
+    truck = item(db, "trucks", data.get("truck_id")) if str(data.get("truck_id") or "").isdigit() else None
+    if not truck or not truck.get("trailer_id"):
+        raise ValueError("This tractor has no trailer to park.")
+    place = item(db, "locations", data["location_id"]) if str(data.get("location_id") or "").isdigit() else home_base(db)
+    if not place:
+        raise ValueError("Choose where the trailer is parked.")
+    trailer = item(db, "trailers", truck["trailer_id"])
+    now = stamp(datetime.now(UTC).replace(second=0, microsecond=0))
+    db.execute("UPDATE trailers SET parked_location_id=?, parked_at=? WHERE id=?", (place["id"], now, trailer["id"]))
+    db.execute("UPDATE trucks SET trailer_id=NULL, trailer='' WHERE trailer_id=?", (trailer["id"],))
+    return {"message": f"{trailer['plate']} is parked at {place['company']} ({place['city']}); {truck['plate']} has no trailer now."}
+
+
 def last_place(db, truck_id):
     """The tractor's last known place: the place of its last confirmed stop (None when it has none)."""
     from orders import bringing_truck, truck_orders  # orders imports this module
