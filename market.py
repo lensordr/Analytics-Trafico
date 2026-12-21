@@ -329,6 +329,24 @@ def _same_place(places, trip, end, loc):
     return bool(pc) and pc == postal(loc.get("postal_code")).lstrip("0") and first_word(trip.get(f"{end}_company")) == first_word(loc.get("company"))
 
 
+def _plate_key(plate):
+    """1234ABC (NICK) → 1234ABC: a plate without its nickname, spaces or dashes."""
+    return re.sub(r"[^A-Z0-9]", "", re.sub(r"\(.*?\)", "", str(plate or "").upper()))
+
+
+def _name_key(name):
+    return re.sub(r"[^a-z]", "", _plain(name))
+
+
+def _truck_matcher(trucks):
+    """The saved tractor of a Witruck plate ("1.1234ABC", "1234ABC R5678BBB"…), the longest plate that fits."""
+    def truck_of(plate):
+        p = _plate_key(re.sub(r"^\d\.", "", plate or ""))
+        hits = [t for t in trucks if _plate_key(t["plate"]) and p.startswith(_plate_key(t["plate"]))]
+        return max(hits, key=lambda t: len(_plate_key(t["plate"])), default=None)
+    return truck_of
+
+
 def usual_trucks(db, data, now=None, days=120, limit=5):
     """The tractors (and drivers) that did this route in the Witruck history, with their share: the exact route of the
     client first; with too few trips, the same loading place of the client, then any client, then the client's trips."""
@@ -359,12 +377,7 @@ def usual_trucks(db, data, now=None, days=120, limit=5):
         return {"basis": "", "trips": 0, "trucks": []}
     trucks = [dict(r) for r in db.execute("SELECT id, plate, driver_id, own_fleet FROM trucks WHERE archived_at IS NULL AND active=1")]
     drivers = [dict(r) for r in db.execute("SELECT id, name, active FROM drivers")]
-    key = lambda p: re.sub(r"[^A-Z0-9]", "", re.sub(r"\(.*?\)", "", str(p or "").upper()))
-    norm = lambda s: re.sub(r"[^a-z]", "", _plain(s))
-    def truck_of(plate):
-        p = key(re.sub(r"^\d\.", "", plate or ""))
-        hits = [t for t in trucks if key(t["plate"]) and p.startswith(key(t["plate"]))]
-        return max(hits, key=lambda t: len(key(t["plate"])), default=None)
+    key, norm, truck_of = _plate_key, _name_key, _truck_matcher(trucks)
     found = {}
     for trip in chosen:
         truck = truck_of(trip.get("plate"))
@@ -385,3 +398,68 @@ def usual_trucks(db, data, now=None, days=120, limit=5):
         result.append({**row, "share": round(row["trips"] * 100 / total), "driver": name, "driver_id": (driver or {}).get("id") or default})
     result.sort(key=lambda r: (-r["trips"], not r["own"], r["plate"]))
     return {"basis": basis, "trips": total, "trucks": result[:limit]}
+
+
+# ---------------------------------------------------------------- who can do a route (Daily planning › Find a tractor)
+def route_trucks(db, data, now=None, days=180):
+    """Every tractor that did this loading → unloading before, from the Witruck history (before the app's first order)
+    and the app's own orders since: trips on the exact route, and trips only from the loading or only to the unloading
+    place. The office then sees who is free that day and makes the loading order from the row."""
+    start = db.execute("SELECT id, company, postal_code FROM locations WHERE id=?", (data.get("from_id") or 0,)).fetchone()
+    end = db.execute("SELECT id, company, postal_code FROM locations WHERE id=?", (data.get("to_id") or 0,)).fetchone()
+    if not start or not end:
+        raise ValueError("Choose the loading and the unloading place.")
+    start, end = dict(start), dict(end)
+    today = (now or datetime.now(UTC)).astimezone(ZONE).date()
+    since = (today - timedelta(days=days)).isoformat()
+    trucks = [dict(r) for r in db.execute("SELECT id, plate, driver_id, own_fleet FROM trucks WHERE archived_at IS NULL AND active=1")]
+    by_id = {t["id"]: t for t in trucks}
+    drivers = [dict(r) for r in db.execute("SELECT id, name, active FROM drivers")]
+    truck_of = _truck_matcher(trucks)
+    found = {}
+
+    def count(truck, plate, day, driver_id, driver_name, loading, unloading):
+        k = truck["id"] if truck else _plate_key(plate)
+        if not k:
+            return
+        row = found.setdefault(k, {"truck_id": truck["id"] if truck else None, "plate": truck["plate"] if truck else plate,
+                                   "own": bool(truck["own_fleet"]) if truck else False, "route": 0, "loading": 0,
+                                   "unloading": 0, "last": "", "drivers": {}})
+        row["route" if loading and unloading else "loading" if loading else "unloading"] += 1
+        if loading and unloading:
+            row["last"] = max(row["last"], day or "")
+            who = driver_id or driver_name
+            if who:
+                row["drivers"][who] = row["drivers"].get(who, 0) + 1
+
+    # The app's orders (Witruck's WT- orders included) from their first day; Witruck's history only before it.
+    first = db.execute("SELECT min(substr(pickup_at, 1, 10)) FROM orders WHERE status!='Cancelled'").fetchone()[0] or "9999"
+    for o in db.execute("SELECT truck_id, driver_id, plate, pickup_at, loading_id, unloading_id FROM orders "
+                        "WHERE status!='Cancelled' AND pickup_at>=? AND (loading_id=? OR unloading_id=?)",
+                        (since, start["id"], end["id"])):
+        count(by_id.get(o["truck_id"]) or truck_of(o["plate"]), o["plate"], o["pickup_at"][:10], o["driver_id"], "",
+              o["loading_id"] == start["id"], o["unloading_id"] == end["id"])
+    places = Places(db)
+    for trip in _trips(db, since):
+        if trip.get("day") and trip["day"] >= first:
+            continue
+        loading, unloading = _same_place(places, trip, "from", start), _same_place(places, trip, "to", end)
+        if loading or unloading:
+            count(truck_of(trip.get("plate")), trip.get("plate") or "?", trip.get("day"), None, trip.get("driver") or "",
+                  loading, unloading)
+    result = []
+    for row in found.values():
+        names = row.pop("drivers")
+        top = max(names.items(), key=lambda kv: kv[1])[0] if names else None
+        if isinstance(top, int):
+            driver = next((d for d in drivers if d["id"] == top), None)
+        else:
+            driver = next((d for d in drivers if d["active"] and _name_key(top) and
+                           _name_key(d["name"]).startswith(_name_key(top)[:6])), None)
+        default = (by_id.get(row["truck_id"]) or {}).get("driver_id")
+        driver_id = (driver or {}).get("id") or default
+        name = next((d["name"] for d in drivers if d["id"] == driver_id), None) or (top if isinstance(top, str) else "")
+        result.append({**row, "driver_id": driver_id, "driver": name})
+    result.sort(key=lambda r: (-r["route"], -(r["loading"] + r["unloading"]), not r["own"], r["plate"]))
+    return {"from_id": start["id"], "to_id": end["id"], "days": days, "route_trips": sum(r["route"] for r in result),
+            "trucks": result[:40]}

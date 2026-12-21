@@ -34,7 +34,7 @@ from auth import Auth
 from clientlinks import client_by_token, client_history, client_photo, client_photo_zip, client_steps, client_link, client_requests, editable_request, request_form, client_routes, link_order, load_requests, match_request, order_cancelled, request_place, revoke_client_link, set_request_status, submit_request
 from common import Changed, item, text
 from names import apply_name_fixes, name_fixes
-from market import import_witruck, key_clients, usual_trucks
+from market import import_witruck, key_clients, route_trucks, usual_trucks
 from driverlinks import driver_deca, driver_link, driver_order, eta_reports, link_opens, mark_opened, report_delay, stop_changed
 from itv import delete_itv, import_itv, save_itv
 from carriers import carrier_rows, delete_carrier, save_carrier
@@ -63,7 +63,7 @@ STATE_MAX_AGE = 20
 STATE_CACHE = {"key": None, "at": 0.0, "body": b"", "hash": ""}
 STATE_LOCK = threading.Lock()
 # /maestro/api/pipeline writes only to the separate Maestro database, never to this app's data.
-READ_ONLY_POSTS = {"/login", "/api/billing", "/api/fleet-month", "/api/fleet-trend", "/api/fuel", "/api/trip-split", "/api/preview", "/api/clock", "/oauth/register", "/oauth/token", "/oauth/authorize", "/maestro/api/pipeline"}
+READ_ONLY_POSTS = {"/login", "/api/billing", "/api/fleet-month", "/api/fleet-trend", "/api/fuel", "/api/trip-split", "/api/route-trucks", "/api/preview", "/api/clock", "/oauth/register", "/oauth/token", "/oauth/authorize", "/maestro/api/pipeline"}
 # What the workshop account may save: the km of the oil changes and the month-end km, nothing else.
 # Installable app (PWA): the manifest, its icons and the service worker load before signing in.
 PWA_FILES = ("/manifest.webmanifest", "/sw.js", "/icon-180.png", "/icon-192.png", "/icon-512.png")
@@ -970,6 +970,8 @@ class Handler(BaseHTTPRequestHandler):
                     result = service_done(db,data)
                 elif path == "/api/usual-trucks":
                     result = usual_trucks(db,data)
+                elif path == "/api/route-trucks":
+                    result = route_trucks(db,data)
                 elif path == "/api/truck-km":
                     result = save_km_list(db,data)
                 elif path == "/api/itv":

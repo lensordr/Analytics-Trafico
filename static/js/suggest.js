@@ -20,6 +20,38 @@ function renderTractorSuggestions(form){const box=$('#tractor-suggest',form);if(
   // Exact truck road km for the first three (HERE), when configured.
   const target=getLocation(e.loading_id.value);if(state.here_configured)for(const r of shown.slice(0,3))api('/api/road-km',{truck_id:r.t.id,from_lat:r.from.lat,from_lon:r.from.lon,to_lat:target.lat,to_lon:target.lon}).then(v=>{const el=box.querySelector(`[data-suggest-km="${r.t.id}"]`);if(el)el.textContent=`${km(v.distance_km)} empty · ${hours(v.driving_hours)}`;}).catch(()=>{});}
 
+// ---------------------------------------------------------------- Who can do a route (Daily planning)
+// Loading + unloading + day: the tractors that did it before (Witruck history and the app's orders, /api/route-trucks),
+// with where each one is that day and the empty km to the loading. "Create order" opens the order form filled in.
+let routeFinderAsk=null;
+function routeFinder(){const a=routeFinderAsk||{from:'',to:'',day:selectedDay};
+  showModal('Who can do a route',`<form id="route-finder" class="form-grid">${locationPicker('Loading place','rf_from',a.from)}${locationPicker('Unloading place','rf_to',a.to)}
+  <div class="field"><label for="rf-day">Loading day</label><input id="rf-day" name="rf_day" type="date" value="${esc(a.day)}" required></div>
+  <div class="form-actions span-2"><button class="btn primary" type="submit">🔎 Find tractors</button></div></form><div id="rf-result"></div>`,'DAILY PLANNING');
+  if(a.from&&a.to)routeFinderRun();}
+async function routeFinderRun(){const form=$('#route-finder'),box=$('#rf-result');if(!form||!box)return;const e=form.elements;
+  const ask={from:Number(e.rf_from.value)||'',to:Number(e.rf_to.value)||'',day:e.rf_day.value||selectedDay};routeFinderAsk=ask;
+  if(!ask.from||!ask.to){box.innerHTML=notice('Choose the loading and the unloading place.',true);return;}
+  box.innerHTML='<p class="subtitle">Looking in the history…</p>';let d;
+  try{d=await api('/api/route-trucks',{from_id:ask.from,to_id:ask.to});}catch(error){box.innerHTML=notice(esc(error.message),true);return;}
+  if(routeFinderAsk!==ask)return;const target=getLocation(ask.from),at=dispatchInputInstant(ask.day+'T18:00'),now=Date.now();
+  const rows=d.trucks.map(h=>{const t=state.trucks.find(x=>x.id===h.truck_id&&x.active&&!x.archived_at);if(!t)return {h};
+    const w=tractorAt(t,at),air=w.place&&w.place.lat!=null&&target?.lat!=null?pointKm(w.place,target)*1.25:null,ready=Math.max(w.free??now,now),arrive=air==null?null:ready+air/65*3600000;
+    return {h,t,w,km:air,ready,late:arrive!=null&&arrive>at,driver:state.drivers.find(x=>x.id===w.driverId)};});
+  const rank=r=>!r.t?2:r.late||r.km==null?1:0;
+  rows.sort((x,y)=>rank(x)-rank(y)||y.h.route-x.h.route||(y.h.loading+y.h.unloading)-(x.h.loading+x.h.unloading)||(x.km??1e9)-(y.km??1e9));
+  const place=id=>esc(placeLabel(getLocation(id))||'');
+  box.innerHTML=!rows.length?notice(`No tractor in the last ${d.days} days loaded at ${place(ask.from)} or unloaded at ${place(ask.to)}. Use ＋ New order and ✨ Suggest the closest tractor.`,true):
+  `<p class="subtitle"><strong>${place(ask.from)} → ${place(ask.to)}</strong> · ${d.route_trips} trip${d.route_trips===1?'':'s'} on this exact route in the last ${d.days} days. First the tractors free on ${esc(formatDay(ask.day))}, then by trips on the route.</p>
+  <div class="table-wrap"><table class="bill-table"><thead><tr><th>Tractor</th><th>Done before</th><th>On ${esc(formatDay(ask.day))}</th><th></th></tr></thead><tbody>
+  ${rows.map(r=>`<tr${rank(r)?' class="cancelled"':''}><td><strong>${esc(r.t?.plate||r.h.plate)}</strong> ${r.h.own?'':badge('Partner','amber')}<small>${esc(r.driver?.name||r.h.driver||'')}</small></td>
+  <td><strong>${r.h.route}× this route</strong>${r.h.last?`<small>last ${esc(formatDay(r.h.last))}</small>`:''}<small>${r.h.loading}× only this loading · ${r.h.unloading}× only this unloading</small></td>
+  <td>${!r.t?'<small>Not in Tractors</small>':r.km==null?'<small>Position not known</small>':`${r.late?'⚠ busy':'✓ free'} ${r.ready<=now+60000?'now':formatDate(dispatchStamp(r.ready))}<small>≈ ${km(Math.round(r.km))} empty from ${esc(r.w.place.city||'')}</small>${r.w.next?`<small>next ${esc(r.w.next.o.number)} ${formatDate(r.w.next.p.start)}</small>`:''}`}</td>
+  <td class="bill-actions">${r.t?`<button type="button" class="btn small primary" data-action="route-order" data-id="${r.t.id}">Create order</button>`:''}</td></tr>`).join('')}</tbody></table></div>
+  <small class="subtitle">History: Witruck and the app's orders, last ${d.days} days. Empty km are straight line × 1.25.</small>`;}
+function routeFinderOrder(truckId){const t=state.trucks.find(x=>x.id===Number(truckId)),a=routeFinderAsk;if(!t||!a)return;
+  openOrder({...truckDayDraft(t,a.day),loading_id:a.from,unloading_id:a.to});}
+
 // ---------------------------------------------------------------- Driver link opened
 // The order's link (or a tractor-change driver's link): when the driver opened it.
 function linkOpen(token){return token?(state.link_opens||{})[token]||null:null;}
