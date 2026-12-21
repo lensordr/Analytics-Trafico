@@ -1049,6 +1049,9 @@ def create_carrier_invoice(db, data, user=""):
 
 
 MAX_RECTIFY_LINES = 20
+# MalcomTrans's rectificativas continue the numbering of the old program: in 2026 the first one made here is RV-49-2026.
+# A year not listed starts at 1.
+RECTIFY_FIRST = {"2026": 49}
 
 
 def create_rectification(db, data, user=""):
@@ -1108,7 +1111,9 @@ def create_rectification(db, data, user=""):
     # own numbers (issuer, year, seq) are never touched.
     used = {-row[0] for row in db.execute("SELECT seq FROM invoices WHERE issuer_id=? AND year=? AND seq<0",
                                           (original["issuer_id"], year))}
-    seq = next(n for n in range(1, len(used) + 2) if n not in used)
+    own = db.execute("SELECT own FROM billing_issuers WHERE id=?", (original["issuer_id"],)).fetchone()
+    first = RECTIFY_FIRST.get(year, 1) if own and own[0] else 1
+    seq = next(n for n in range(first, first + len(used) + 1) if n not in used)
     values = {key: original[key] for key in ("issuer_id", "month", "period", "client_id", "client", "truck_id", "plate",
                                              "iva_pct", "irpf_pct", "vat_type", "vat_note", "issuer_data", "client_data",
                                              "carrier_id")}

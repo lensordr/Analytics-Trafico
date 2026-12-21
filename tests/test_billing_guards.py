@@ -123,6 +123,19 @@ class BillingGuardTests(unittest.TestCase):
             self.assertEqual(app.item(db, "orders", orders_[0])["invoice_id"], made["id"])  # its trips stay invoiced
             self.assertEqual(rectify()["number"], minus["number"])
 
+    def test_rectification_numbers_start_where_the_year_says(self):
+        with connect(self.database) as db, patch.object(billing, "today_iso", return_value="2030-02-10"), \
+                patch.dict(billing.RECTIFY_FIRST, {"2030": 49}):
+            made = billing.create_invoice(db, {"order_ids": [self.order(db, "07")], "issue_date": "2030-01-31", "vat_type": "es21"})
+            series = billing._invoice(db, made["id"])["series"]
+            rectify = lambda: billing.create_rectification(db, {"invoice_id": made["id"], "kind": "plus", "reason": "Espera",
+                                                                "lines": [{"concept": "Espera", "amount": 10}]})
+            first, second = rectify(), rectify()
+            self.assertEqual((first["number"], second["number"]), (f"R{series}-49-2030", f"R{series}-50-2030"))
+            billing.cancel_invoice(db, {"id": first["id"]})  # a deleted one frees its number
+            self.assertEqual(rectify()["number"], f"R{series}-49-2030")
+            self.assertEqual(rectify()["number"], f"R{series}-51-2030")
+
     def test_rate_zero_is_missing_price_and_cannot_be_invoiced(self):
         with connect(self.database) as db:
             order = self.order(db)
