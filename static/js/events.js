@@ -20,7 +20,7 @@ document.addEventListener('click',async event=>{const nav=event.target.closest('
   if(action==='edit-itv'){openItv(id);return;}
   if(action==='delete-itv'){const v=(state.itv||[]).find(x=>x.id===Number(id));if(!v||!window.confirm(`Remove ${v.plate} from the ITV list?`))return;button.disabled=true;const result=await api('/api/itv-delete',{id:v.id});await refresh();toast(result.message);return;}
   if(action==='confirm-itv-import'){if(!itvImportFile)return;button.disabled=true;const result=await api('/api/itv-import',{file:itvImportFile,confirm:true});itvImportFile=null;$('#modal').close();await refresh();toast(result.message);return;}
-  if(action==='nearby'){nextLoadsSearch='';const b=button.dataset;await openNearby({location_id:Number(id),context:b.context||'',radius_km:0,include_all:false,truck_id:b.truck?Number(b.truck):null,driver_id:b.driver?Number(b.driver):null,from:b.from||null});return;}
+  if(action==='nearby'){nextLoadsSearch='';const b=button.dataset;await openNearby({location_id:Number(id),context:b.context||'',radius_km:0,include_all:false,truck_id:b.truck?Number(b.truck):null,driver_id:b.driver?Number(b.driver):null,from:b.from||null,back:button.closest('#rf-result')?'route':null});return;}
   if(action==='nearby-tab'){await openNearby({...nearbyQuery,tab:button.dataset.tab});return;}
   // A load that is not a saved route: a new order for this truck from its free time; new places are added from the order form.
   if(action==='next-load-new'){const q=nearbyQuery||{};$('#modal').close();openOrder({truck_id:q.truck_id||'',driver_id:q.driver_id||'',pickup_at:q.from||undefined});return;}

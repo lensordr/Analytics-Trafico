@@ -34,20 +34,22 @@ async function routeFinderRun(){const form=$('#route-finder'),box=$('#rf-result'
   if(!ask.from||!ask.to){box.innerHTML=notice('Choose the loading and the unloading place.',true);return;}
   box.innerHTML='<p class="subtitle">Looking in the history…</p>';let d;
   try{d=await api('/api/route-trucks',{from_id:ask.from,to_id:ask.to});}catch(error){box.innerHTML=notice(esc(error.message),true);return;}
-  if(routeFinderAsk!==ask)return;const target=getLocation(ask.from),at=dispatchInputInstant(ask.day+'T18:00'),now=Date.now();
+  if(routeFinderAsk!==ask)return;const target=getLocation(ask.from),dest=getLocation(ask.to),at=dispatchInputInstant(ask.day+'T18:00'),now=Date.now(),loaded=pointKm(target,dest)==null?null:pointKm(target,dest)*1.25;
   const rows=d.trucks.map(h=>{const t=state.trucks.find(x=>x.id===h.truck_id&&x.active&&!x.archived_at);if(!t)return {h};
     const w=tractorAt(t,at),air=w.place&&w.place.lat!=null&&target?.lat!=null?pointKm(w.place,target)*1.25:null,ready=Math.max(w.free??now,now),arrive=air==null?null:ready+air/65*3600000;
-    return {h,t,w,km:air,ready,late:arrive!=null&&arrive>at,driver:state.drivers.find(x=>x.id===w.driverId)};});
+    const loadAt=arrive==null?null:Math.max(arrive,dispatchInputInstant(ask.day+'T08:00')),empty=loadAt==null||loaded==null?null:loadAt+(2+loaded/65+2)*3600000;
+    return {h,t,w,km:air,ready,late:arrive!=null&&arrive>at,driver:state.drivers.find(x=>x.id===w.driverId),empty};});
   const rank=r=>!r.t?2:r.late||r.km==null?1:0;
   rows.sort((x,y)=>rank(x)-rank(y)||y.h.route-x.h.route||(y.h.loading+y.h.unloading)-(x.h.loading+x.h.unloading)||(x.km??1e9)-(y.km??1e9));
   const place=id=>esc(placeLabel(getLocation(id))||'');
   box.innerHTML=!rows.length?notice(`No tractor in the last ${d.days} days loaded at ${place(ask.from)} or unloaded at ${place(ask.to)}. Use ＋ New order and ✨ Suggest the closest tractor.`,true):
-  `<p class="subtitle"><strong>${place(ask.from)} → ${place(ask.to)}</strong> · ${d.route_trips} trip${d.route_trips===1?'':'s'} on this exact route in the last ${d.days} days. First the tractors free on ${esc(formatDay(ask.day))}, then by trips on the route.</p>
+  `<div class="inline-actions"><button type="button" class="btn small" data-action="nearby" data-id="${ask.to}" data-context="${esc(`Next load after unloading at ${dest?.company||''}`)}" title="Saved routes that load near the unloading, and the companies there to call">📞 Next load near ${esc(dest?.city||'the unloading')}</button></div>
+<p class="subtitle"><strong>${place(ask.from)} → ${place(ask.to)}</strong> · ${d.route_trips} trip${d.route_trips===1?'':'s'} on this exact route in the last ${d.days} days. First the tractors free on ${esc(formatDay(ask.day))}, then by trips on the route.</p>
   <div class="table-wrap"><table class="bill-table"><thead><tr><th>Tractor</th><th>Done before</th><th>On ${esc(formatDay(ask.day))}</th><th></th></tr></thead><tbody>
   ${rows.map(r=>`<tr${rank(r)?' class="cancelled"':''}><td><strong>${esc(r.t?.plate||r.h.plate)}</strong> ${r.h.own?'':badge('Partner','amber')}<small>${esc(r.driver?.name||r.h.driver||'')}</small></td>
   <td><strong>${r.h.route}× this route</strong>${r.h.last?`<small>last ${esc(formatDay(r.h.last))}</small>`:''}<small>${r.h.loading}× only this loading · ${r.h.unloading}× only this unloading</small></td>
   <td>${!r.t?'<small>Not in Tractors</small>':r.km==null?'<small>Position not known</small>':`${r.late?'⚠ busy':'✓ free'} ${r.ready<=now+60000?'now':formatDate(dispatchStamp(r.ready))}<small>≈ ${km(Math.round(r.km))} empty from ${esc(r.w.place.city||'')}</small>${r.w.next?`<small>next ${esc(r.w.next.o.number)} ${formatDate(r.w.next.p.start)}</small>`:''}`}</td>
-  <td class="bill-actions">${r.t?`<button type="button" class="btn small primary" data-action="route-order" data-id="${r.t.id}">Create order</button>`:''}</td></tr>`).join('')}</tbody></table></div>
+  <td class="bill-actions">${r.t?`<button type="button" class="btn small primary" data-action="route-order" data-id="${r.t.id}">Create order</button><button type="button" class="btn small" data-action="nearby" data-id="${ask.to}" data-truck="${r.t.id}" data-driver="${r.driver?.id||''}" data-from="${r.empty?esc(dispatchStamp(r.empty)):''}" data-context="${esc(`${r.t.plate} · ${r.driver?.name||''} · after unloading at ${dest?.company||''}${r.empty?' ≈ '+formatDate(dispatchStamp(r.empty)):''}`)}" title="Who to call for the next load after this unloading">📞 Next load</button>`:''}</td></tr>`).join('')}</tbody></table></div>
   <small class="subtitle">History: Witruck and the app's orders, last ${d.days} days. Empty km are straight line × 1.25.</small>`;}
 function routeFinderOrder(truckId){const t=state.trucks.find(x=>x.id===Number(truckId)),a=routeFinderAsk;if(!t||!a)return;
   openOrder({...truckDayDraft(t,a.day),loading_id:a.from,unloading_id:a.to});}
