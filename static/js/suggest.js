@@ -29,6 +29,15 @@ function routeFinder(){const a=routeFinderAsk||{from:'',to:'',day:selectedDay};
   <div class="field"><label for="rf-day">Loading day</label><input id="rf-day" name="rf_day" type="date" value="${esc(a.day)}" required></div>
   <div class="form-actions span-2"><button class="btn primary" type="submit">🔎 Find tractors</button></div></form><div id="rf-result"></div>`,'DAILY PLANNING');
   if(a.from&&a.to)routeFinderRun();}
+// Only the unloading place (and the day): opens "Next loads" there, the saved routes loading nearby and the companies to call.
+let placeLoadAsk=null;
+function placeLoadFinder(){const a=placeLoadAsk||{to:'',day:selectedDay};
+  showModal('Next load after an unloading',`<form id="place-load-finder" class="form-grid">${locationPicker('Unloading place','pl_to',a.to)}
+  <div class="field"><label for="pl-day">Unloading day</label><input id="pl-day" name="pl_day" type="date" value="${esc(a.day)}" required></div>
+  <div class="form-actions span-2"><button class="btn primary" type="submit">📞 Who to contact</button></div></form>`,'DAILY PLANNING');}
+async function placeLoadRun(){const form=$('#place-load-finder');if(!form)return;const e=form.elements,to=Number(e.pl_to.value)||'',day=e.pl_day.value||selectedDay;
+  if(!to){toast('Choose the unloading place.',true);return;}placeLoadAsk={to,day};const dest=getLocation(to);nextLoadsSearch='';
+  await openNearby({location_id:to,context:`Next load after unloading at ${dest?.company||''} · ${formatDay(day)}`,radius_km:0,include_all:false,truck_id:null,driver_id:null,from:dispatchStamp(dispatchInputInstant(day+'T14:00')),back:'place'});}
 async function routeFinderRun(){const form=$('#route-finder'),box=$('#rf-result');if(!form||!box)return;const e=form.elements;
   const ask={from:Number(e.rf_from.value)||'',to:Number(e.rf_to.value)||'',day:e.rf_day.value||selectedDay};routeFinderAsk=ask;
   if(!ask.from||!ask.to){box.innerHTML=notice('Choose the loading and the unloading place.',true);return;}

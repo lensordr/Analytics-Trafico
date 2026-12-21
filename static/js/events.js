@@ -59,6 +59,7 @@ document.addEventListener('click',async event=>{const nav=event.target.closest('
   if(action==='map-exact'){await exactKm(closestAssemblies()||[]);return;}
   if(action==='map-order'){const r=(closestAssemblies()||[]).find(x=>x.t.id===Number(id));if(!r)return;const t=mapTarget();openOrder({truck_id:r.t.id,driver_id:r.driver?.id||r.t.driver_id,trailer_id:r.t.trailer_id||'',loading_id:t?.id||'',pickup_at:dispatchStamp(Math.max(r.arrive,mapSearch.at?Date.parse(mapSearch.at):0))});return;}
   if(action==='route-finder'){routeFinder();return;}
+  if(action==='place-load-finder'){placeLoadFinder();return;}
   if(action==='route-order'){routeFinderOrder(id);return;}
   if(action==='suggest-tractor'){renderTractorSuggestions(form);return;}
   if(action==='close-suggest'){$('#tractor-suggest').innerHTML='';return;}
@@ -141,6 +142,7 @@ function fillClock(response){const form=$('#order-form');for(const [key,value] o
 document.addEventListener('submit',async event=>{event.preventDefault();const form=event.target;if(!validateSearchSelections(form))return;const button=$('[type=submit]',form);if(button)button.disabled=true;const error=$('.form-error',form);if(error)error.textContent='';try{
   if(form.getAttribute('id')==='master-form'){const data=formObject(form),returnTo=form._returnTo;if(data.id)data.id=Number(data.id);if(returnTo?.tariff&&!data.company?.trim())data.company=data.city;const result=await api('/api/'+form.dataset.type,data);if(returnTo?.request)await api('/api/request-place',{...returnTo.request,location_id:result.id});$('#modal').close();await refresh();if(returnTo?.request){render();toast('Place saved and set on the request.');return;}if(returnTo?.tariff){backToTariff(returnTo.tariff,result.id);toast('Place saved and chosen in the tariff. Save the tariff too.');return;}if(returnTo?.newClient){openTariff(null,{client_id:result.id});toast('Client saved. Add its first route: it shows under Clients once it has one.');return;}if(returnTo?.nearby)await openNearby(returnTo.nearby);else if(returnTo)openOrder({...returnTo.draft,[returnTo.slot]:result.id});toast('Saved successfully.'+(result.warning?' ⚠ '+result.warning:''),!!result.warning);}
   if(form.getAttribute('id')==='route-finder')await routeFinderRun();
+  if(form.getAttribute('id')==='place-load-finder')await placeLoadRun();
   if(form.getAttribute('id')==='trailer-form')await saveTrailerChange(form);
   if(form.getAttribute('id')==='order-data-form')await saveOrderData(form);
   if(form.getAttribute('id')==='observations-form')await saveObservations(form);
