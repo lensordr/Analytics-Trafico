@@ -81,6 +81,7 @@ async function saveServiceDone(form){const data=formObject(form);const result=aw
 const SERVICE_VIEWS=['maintenance','workshop','itv'];
 function applyRole(){const service=isService();document.body.classList.toggle('role-service',service);
   for(const el of document.querySelectorAll('.nav[data-view]'))el.hidden=service&&!SERVICE_VIEWS.includes(el.dataset.view);
+  const more=$('.nav-more');if(more){if(service)more.open=true;more.querySelector('summary').hidden=service;$('.nav-new').hidden=service;}
   for(const el of document.querySelectorAll('.sidebar .nav-label'))el.hidden=service;
   const maestro=$('#maestro-link');if(maestro)maestro.hidden=service;  // the workshop account has no Maestro
   if(!service)return;

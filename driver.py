@@ -193,7 +193,7 @@ def _label(stop, stops, t, order=None):
         return t["extra_loading"]
     if stop["kind"] == "Unloading" and stop["seq"] < stops[-1]["seq"]:
         return t["extra_unloading"]
-    return t[stop["kind"]]
+    return t["Trailer swap" if stop.get("next_trailer") else stop["kind"]]
 
 
 def _kg(value):
@@ -297,7 +297,7 @@ def render(token, order, stops, places, lang, confirm_seq=None, message="", erro
         parts.append(f'<div class="message ok big">{t["finished"]}</div>')
     else:
         place = places[next_stop["location_id"]]
-        action = t["do_pickup"] if _pickup(next_stop, order) else t["do_" + next_stop["kind"]]
+        action = t["do_pickup"] if _pickup(next_stop, order) else t["do_Trailer swap" if next_stop.get("next_trailer") else "do_" + next_stop["kind"]]
         if confirm_seq == next_stop["seq"]:
             control = (f'<form method="post" action="{base}"><input type="hidden" name="seq" value="{next_stop["seq"]}">'
                        f'<input type="hidden" name="k" value="{stop_key(next_stop)}">'
@@ -317,6 +317,7 @@ def render(token, order, stops, places, lang, confirm_seq=None, message="", erro
             + '</form></details>')
         parts.append(f'<section class="next"><div class="next-label">{t["next"]} · {_label(next_stop, stops, t, order)}</div>'
                      f'<div class="place">{escape(place["company"])}</div><div class="city">{escape(place["city"])}</div>'
+                     + (f'<div class="reference">{t["leave"]} <b>{escape(order["trailer"] or "")}</b>, {t["take"]} <b>{escape(next_stop["next_trailer"])}</b></div>' if next_stop.get("next_trailer") else "") +
                      f'{_reference(next_stop, order, t)}{control}<a class="map" href="{maps_url(place)}">{t["map"]}</a>{late}</section>')
     # Once something is loaded: open the DeCA (to show at a control), or fill it in.
     loaded = [s for s in stops if s["kind"] == "Loading" and s["status"] == "Done"]

@@ -1,5 +1,6 @@
 """Database access: plain local SQLite, or a Turso embedded replica (local copy synced with the cloud)."""
 from contextlib import contextmanager
+from functools import wraps
 import hashlib
 import json
 from pathlib import Path
@@ -301,6 +302,65 @@ def begin_write(db):
         db.execute("BEGIN IMMEDIATE")
 
 
+class _Rehearsal:
+    """A copy of the data in memory where a change that reads its own writes is made first; its writes are kept."""
+
+    # Not needed to move trailers and trips: photos and files, logs.
+    SKIP = {"stop_photos", "expense_files", "write_receipts", "link_opens", "market_trips", "sqlite_sequence", "sqlite_stat1"}
+    in_transaction = True  # begin_write has nothing to do here
+
+    def __init__(self, conn):
+        self.writes = []
+        self._copy = sqlite3.connect(":memory:", isolation_level=None)
+        self._copy.row_factory = lambda cursor, values: Row(zip((column[0].lower() for column in cursor.description), values))
+        for name, sql in conn.execute("SELECT name, sql FROM sqlite_master WHERE type='table'").fetchall():
+            if name in self.SKIP or name.startswith(("sqlite_", "_", "libsql_")):
+                continue
+            self._copy.execute(sql)
+            data = conn.execute(f'SELECT * FROM "{name}"').fetchall()
+            if data:
+                self._copy.executemany(f'INSERT INTO "{name}" VALUES ({",".join("?" * len(data[0]))})', [tuple(row) for row in data])
+        for name, seq in conn.execute("SELECT name, seq FROM sqlite_sequence").fetchall():
+            if name not in self.SKIP:
+                self._copy.execute("DELETE FROM sqlite_sequence WHERE name=?", (name,))
+                self._copy.execute("INSERT INTO sqlite_sequence (name, seq) VALUES (?,?)", (name, seq))
+        self._copy.execute("PRAGMA foreign_keys = ON")
+
+    def execute(self, sql, parameters=()):
+        cursor = self._copy.execute(sql, tuple(parameters))
+        head = sql.split(None, 3)
+        if not sql.lstrip().upper().startswith(_LibsqlConnection._READ_ONLY):
+            self.writes.append(_render(sql, tuple(parameters)))
+            if head[0].upper() == "INSERT" and head[2] in ("order_stops", "swaps"):
+                # The later writes name this row by its id: it must be the same one there (else the whole batch is refused).
+                self.writes.append(f"UPDATE {head[2]} SET id={int(cursor.lastrowid)} WHERE id=last_insert_rowid()")
+        return cursor
+
+    def close(self):
+        self._copy.close()
+
+
+def all_or_nothing(work):
+    """For a change work(db, ...) that reads back its own writes. SQLite: one transaction already. Turso: it is made on a
+    copy in memory first and its writes go out as one atomic batch, so it is never saved by halves."""
+    @wraps(work)
+    def run(db, *args, **kwargs):
+        if not isinstance(db, _LibsqlConnection):
+            return work(db, *args, **kwargs)
+        db.flush()
+        rehearsal = _Rehearsal(db._conn)
+        try:
+            result = work(rehearsal, *args, **kwargs)
+        finally:
+            rehearsal.close()
+        if rehearsal.writes:
+            begin_write(db)
+            db.wrote = True
+            db.pending.extend(rehearsal.writes)
+        return result
+    return run
+
+
 def reserve_id(db, table):
     """Next row id for an INSERT with an explicit id (works while Turso writes are queued)."""
     if table not in {"orders", "trailers"}:
@@ -571,7 +631,7 @@ def initialize(target):
                                     ("order_stops", "day_only", "INTEGER NOT NULL DEFAULT 0"),
                                     # What a confirmation changed on the tractors and trailers (JSON), so its undo puts
                                     # back the trailer situation from before it.
-                                    ("order_stops", "undo_state", "TEXT"),
+                                    ("order_stops", "undo_state", "TEXT"), ("order_stops", "next_trailer_id", "INTEGER"),
                                     ("locations", "index_pct", "REAL"),
                                     # Other names the office searches a place by (e.g. "Celsa" for the Castellbisbal site).
                                     ("locations", "alias", "TEXT NOT NULL DEFAULT ''"),
@@ -747,6 +807,9 @@ def initialize(target):
             db.execute("ALTER TABLE orders ADD COLUMN driver_token TEXT")
         db.execute("CREATE UNIQUE INDEX IF NOT EXISTS orders_driver_token ON orders(driver_token)")
         # Delays reported by drivers from their link ("~2 h late", "tomorrow morning"): alerts for the office.
+        # Trailer swaps made in one step, with what each one changed (swap.py: undo).
+        db.execute("CREATE TABLE IF NOT EXISTS swaps (id INTEGER PRIMARY KEY, at TEXT NOT NULL, user TEXT NOT NULL DEFAULT '', "
+                   "truck_id INTEGER NOT NULL, text TEXT NOT NULL, before TEXT NOT NULL, after TEXT NOT NULL, undone_at TEXT)")
         db.execute("CREATE TABLE IF NOT EXISTS eta_reports (order_id INTEGER NOT NULL, seq INTEGER NOT NULL, "
                    "reported_at TEXT NOT NULL, delay TEXT NOT NULL, new_at TEXT NOT NULL, PRIMARY KEY (order_id, seq, reported_at))")
         # Client order form: a secret link per client (/c/<token>) and the transport requests sent from it.

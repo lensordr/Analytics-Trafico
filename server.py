@@ -44,6 +44,7 @@ from materials import delete_material, save_material
 from tariffs import basis_warning, delete_tariff, save_tariff
 import photos
 from nearby import log_contact, nearby_companies
+import swap
 from nextloads import next_loads
 from orders import cancel_order, repeat_pickup, assign_tractor, change_trailer, overlap_warning, park_after_stop, relay_picked_up, set_card_order, edit_order_data, save_observations, build_plan, carry_clock, create_order, complete_order, set_stop_status, update_stop_eta, uses_rules, move_order, order_overlaps, overlap_map
 from planner import UTC, ZONE, parse_time, stamp
@@ -290,7 +291,8 @@ class Handler(BaseHTTPRequestHandler):
                 # Double tap or an old page: nothing to confirm, just show the current state.
                 return self.redirect(f"/s/{token}?l={lang}")
             try:
-                set_stop_status(db, {"order_id": order["id"], "seq": next_stop["seq"]})
+                if not swap.driver_swap(db, order, next_stop):
+                    set_stop_status(db, {"order_id": order["id"], "seq": next_stop["seq"]})
             except ValueError as error:
                 return self.driver_get(token, error=str(error), lang=lang)
         # After a loading or unloading: the document photo first (then, after a loading, the optional DeCA form).
@@ -319,6 +321,7 @@ class Handler(BaseHTTPRequestHandler):
             state["settings"] = deca.settings(db)
             state["link_opens"] = link_opens(db)
             state["eta_reports"] = eta_reports(db)
+            state["swaps"] = swap.recent(db)
             state["load_requests"] = load_requests(db)
             state["stop_photos"] = photos.photo_list(db)
             state["card_order"] = [dict(row) for row in db.execute("SELECT * FROM card_order")]
@@ -755,7 +758,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.wfile.write(body)
         files = {"/manifest.webmanifest":("manifest.webmanifest","application/manifest+json"),"/sw.js":("sw.js","text/javascript; charset=utf-8"),
                  "/icon-180.png":("icon-180.png","image/png"),"/icon-192.png":("icon-192.png","image/png"),"/icon-512.png":("icon-512.png","image/png"),
-                 "/":("index.html","text/html; charset=utf-8"),"/analytics.js":("analytics.js","text/javascript; charset=utf-8"),"/search-select.js":("search-select.js","text/javascript; charset=utf-8"),"/style.css":("style.css","text/css; charset=utf-8"),"/driver.css":("driver.css","text/css; charset=utf-8"),"/client.css":("client.css","text/css; charset=utf-8"),"/client.js":("client.js","text/javascript; charset=utf-8"),"/driver.js":("driver.js","text/javascript; charset=utf-8")}
+                 "/":("index.html","text/html; charset=utf-8"),"/analytics.js":("analytics.js","text/javascript; charset=utf-8"),"/search-select.js":("search-select.js","text/javascript; charset=utf-8"),"/style.css":("style.css","text/css; charset=utf-8"),"/dispatch.css":("dispatch.css","text/css; charset=utf-8"),"/driver.css":("driver.css","text/css; charset=utf-8"),"/client.css":("client.css","text/css; charset=utf-8"),"/client.js":("client.js","text/javascript; charset=utf-8"),"/driver.js":("driver.js","text/javascript; charset=utf-8")}
         # Interface modules: static/js/<name>.js (names checked, so no other file can be read).
         if re.fullmatch(r"/js/[a-z][a-z-]*\.js", path) and (ROOT/"static"/path.lstrip("/")).is_file():
             return self.send_static(ROOT/"static"/path.lstrip("/"),"text/javascript; charset=utf-8")
@@ -936,6 +939,14 @@ class Handler(BaseHTTPRequestHandler):
                     result = hitch_trailer(db,data)
                 elif path == "/api/park-truck-trailer":
                     result = park_truck_trailer(db,data)
+                elif path == "/api/swap":
+                    result = swap.swap(db,data,self.auth.user(self.headers.get("Cookie")) or "")
+                elif path == "/api/plan-swap":
+                    result = swap.plan_swap(db,data)
+                elif path == "/api/swap-undo":
+                    result = swap.undo(db,data)
+                elif path == "/api/trailer-place":
+                    result = swap.set_place(db,data)
                 elif path == "/api/truck-order":
                     result = set_truck_order(db,data)
                 elif path == "/api/card-order":

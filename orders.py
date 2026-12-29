@@ -932,6 +932,11 @@ def create_order(db, data):
         if any(parse_time(row["pickup_at"]) >= parse_time(existing["available_at"]) and uses_rules(row["plan"]) for row in later):
             raise ValueError("Later orders depend on this driver's clock. Cancel those orders before editing this one.")
         order_id = existing["id"]
+        # Another route, or no trailer change any more: the client's km are worked out again.
+        client_route = lambda rows, place: [place(s) for s in rows if s["kind"] in ("Loading", "Unloading")]
+        if (client_route(order_stop_rows(db, order_id), lambda s: s["location_id"]) != client_route(stops, lambda s: s["location"]["id"])
+                or not any(s["kind"] in ("Tractor change", "Trailer swap") for s in stops)):
+            values["direct_km"] = None
         if existing["driver_id"] != driver["id"]:
             values["driver_token"] = None  # another driver: the old link stops working, the new driver gets a new one
     else:
@@ -1248,6 +1253,9 @@ def park_after_stop(db, data):
         at = max(happened(data.get("done_at"), stop["done_at"]), parse_time(stop["done_at"]))
         left = at
     begin_write(db)
+    # The client's km (invoice) stay the route's, as on a trip without a swap: the way through the base is ours.
+    if order.get("direct_km") is None and order["distance_km"] and not any(s["kind"] in ("Tractor change", "Trailer swap") for s in stops):
+        db.execute("UPDATE orders SET direct_km=? WHERE id=?", (order["distance_km"], order["id"]))
     # Make room for the new stop (seq is unique per order: shift through negative numbers).
     db.execute("UPDATE order_stops SET seq=-(seq+1) WHERE order_id=? AND seq>?", (order["id"], seq))
     db.execute("UPDATE order_stops SET seq=-seq WHERE order_id=? AND seq<0", (order["id"],))

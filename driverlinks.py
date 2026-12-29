@@ -110,6 +110,9 @@ def driver_order(db, token):
         driver = db.execute("SELECT name FROM drivers WHERE id=?", (driver_id,)).fetchone() if driver_id else None
         order.update(plate=truck["plate"] if truck else "—", driver_id=driver_id, driver_name=driver["name"] if driver else "",
                      part_first=first, part_last=last)
+    for stop in stops:  # a planned swap: the page names the trailer to take
+        if stop.get("next_trailer_id") and stop["seq"] != start_seq:
+            stop["next_trailer"] = item(db, "trailers", stop["next_trailer_id"])["plate"]
     places = {stop["location_id"]: item(db, "locations", stop["location_id"]) for stop in stops}
     return order, stops, places
 
