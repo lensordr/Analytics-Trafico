@@ -87,10 +87,16 @@ function dispatchView(){const all=dkRows(),test=dkChips.find(c=>c[0]===dkChip)[2
   <div class="dk-rows">${rows.map(dkRow).join('')||`<p class="dk-empty">${dkFind?'Nothing on this day matches your search.':'No tractor here.'}</p>`}</div></section>${dkRail()}</div></div>`;}
 
 // ---------------------------------------------------------------- Steps of a trip
-async function dkStep(id,seq,day=''){const o=state.orders.find(x=>x.id===Number(id)),s=orderStops(o).find(x=>x.seq===Number(seq));
+// A step planned for an earlier day, or marked on the board of an earlier day, may have been done then: the day is asked.
+function dkAskDay(o,s,card){const today=dkToday(),done=lastDoneStop(o),min=done?dayOf(done.done_at):'',word=dkStepWord(o,s).toLowerCase(),[from,to]=dkEnds(o);
+  const days=[...new Set([dayOf(s.planned_at),selectedDay,addDays(today,-1),today])].filter(d=>d<=today&&d>=min).sort().slice(-4),name=d=>{const n=dkDayName(d);return n[0].toUpperCase()+n.slice(1);};
+  showModal(`When was it ${word}?`,`<div class="dk dk-form"><p class="dk-now"><b>${dkCity(from)} → ${dkCity(to)}</b> · ${esc(liveVehicle(o).plate)} · planned ${esc(dkDayName(dayOf(s.planned_at)))}</p><div class="dk-places">${days.map(d=>`<button type="button" data-dk="step-day" data-id="${o.id}" data-seq="${s.seq}" data-day="${d}" data-card="${card||''}">${esc(name(d))}${name(d)===formatDay(d)?'':`<small>${esc(formatDay(d))}</small>`}</button>`).join('')}</div>
+    <div class="dk-with"><div class="field"><label for="dk-step-day">Another day</label><input id="dk-step-day" type="date" min="${min}" max="${today}"></div><button type="button" class="dk-btn go" data-dk="step-day" data-id="${o.id}" data-seq="${s.seq}" data-card="${card||''}">Save</button></div></div>`,`TRIP ${o.number}`);}
+async function dkStep(id,seq,day='',card=''){const o=state.orders.find(x=>x.id===Number(id)),s=orderStops(o).find(x=>x.seq===Number(seq));
   if(s.kind==='Tractor change'&&s.status!=='Done'){const truck=liveVehicle(o)&&livePart(o).truck_id;dkOpenSwap(truck,s.next_trailer_id);dkSwap.place=s.location_id;dkSwapPlace();dkDrawSwap();return;}
-  const result=await api('/api/stop-status',{order_id:o.id,seq:s.seq,done:true,...(day?{done_at:day}:{}),check_trailer:1});if(result.ask){askTrailer(o,s.seq,result.ask,day);return;}
-  await refresh();const [from,to]=dkEnds(o);dkSnack(`${from?.city} → ${to?.city}: ${dkStepWord(o,s).toLowerCase()}.${dkWarn(result.warning)}`,{undo:()=>api('/api/stop-status',{order_id:o.id,seq:s.seq,done:false})});return true;}
+  const today=dkToday();if(!day&&(dayOf(s.planned_at)<today||selectedDay<today)){dkAskDay(o,s,card);return;}
+  const result=await api('/api/stop-status',{order_id:o.id,seq:s.seq,done:true,...(day&&day!==today?{done_at:day}:{}),check_trailer:1});if(result.ask){askTrailer(o,s.seq,result.ask,day&&day!==today?day:'');return;}
+  if(day&&!card)$('#modal').close();await refresh();const [from,to]=dkEnds(o);dkSnack(`${from?.city} → ${to?.city}: ${dkStepWord(o,s).toLowerCase()}${day?' '+dkDayName(day):''}.${dkWarn(result.warning)}`,{undo:()=>api('/api/stop-status',{order_id:o.id,seq:s.seq,done:false})});return true;}
 async function dkFinish(id){const o=state.orders.find(x=>x.id===Number(id)),before=orderStops(o).filter(s=>s.status!=='Done').map(s=>s.seq);const result=await api('/api/order-complete',{order_id:o.id});await refresh();
   const [from,to]=dkEnds(o);dkSnack(`${from?.city} → ${to?.city} is finished.`,{undo:async()=>{for(const seq of before.reverse())await api('/api/stop-status',{order_id:o.id,seq,done:false});}});return result;}
 
@@ -156,7 +162,9 @@ function dkLocate(id){const t=dkTrailer(id),base=homeBase();showModal(`Where is 
 const dkActions={
   shift:b=>{selectedDay=addDays(selectedDay,Number(b.dataset.n));if(new Date(selectedDay+'T12:00Z').getUTCDay()===0)selectedDay=addDays(selectedDay,Number(b.dataset.n));render();},
   day:b=>{selectedDay=b.dataset.day;render();},chip:b=>{dkChip=b.dataset.id;render();},trip:b=>dkTripCard(b.dataset.id),
-  step:async b=>{const ok=await dkStep(b.dataset.id,b.dataset.seq);if(ok&&b.dataset.card)dkTripCard(b.dataset.id);},
+  step:async b=>{const ok=await dkStep(b.dataset.id,b.dataset.seq,'',b.dataset.card);if(ok&&b.dataset.card)dkTripCard(b.dataset.id);},
+  'step-day':async b=>{const i=$('#dk-step-day'),day=b.dataset.day||i.value;if(!day)throw new Error('Choose the day.');if(!b.dataset.day&&!i.checkValidity())throw new Error(day>dkToday()?'The day cannot be in the future.':'That is before the previous step of this trip.');
+    if(await dkStep(b.dataset.id,b.dataset.seq,day,b.dataset.card)&&b.dataset.card)dkTripCard(b.dataset.id);},
   unstep:async b=>{await api('/api/stop-status',{order_id:Number(b.dataset.id),seq:Number(b.dataset.seq),done:false});await refresh();dkTripCard(b.dataset.id);},
   finish:b=>dkFinish(b.dataset.id),today:async b=>{const r=await api('/api/stop-eta',{order_id:Number(b.dataset.id),seq:Number(b.dataset.seq),planned_at:dkToday()});await refresh();dkSnack('Moved to today.'+dkWarn(r.warning));},
   'plan-swap':b=>dkPlanCard(b.dataset.id),'plan-remove':async b=>{const r=await api('/api/plan-swap',{order_id:Number(b.dataset.id),remove:1});await refresh();dkTripCard(b.dataset.id);dkSnack(r.message);},
