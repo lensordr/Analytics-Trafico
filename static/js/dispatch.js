@@ -3,7 +3,7 @@
 // Trailers wait on the right: drag one onto a tractor (or click it) to swap. Trips before DK_FROM are never brought up.
 const DK_FROM='2027-01-01';
 let dkChip='all',dkFind='',dkDrag=null,dkTrailerFind='';
-const dkIcon={swap:'<path d="M4 8h13l-3.5-3.5M20 16H7l3.5 3.5"/>',check:'<path d="m5 12.5 4.5 4.5L19 7.5"/>',plus:'<path d="M12 5v14M5 12h14"/>',left:'<path d="m14.5 5-7 7 7 7"/>',right:'<path d="m9.5 5 7 7-7 7"/>',
+const dkIcon={calendar:'<path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"/>',swap:'<path d="M4 8h13l-3.5-3.5M20 16H7l3.5 3.5"/>',check:'<path d="m5 12.5 4.5 4.5L19 7.5"/>',plus:'<path d="M12 5v14M5 12h14"/>',left:'<path d="m14.5 5-7 7 7 7"/>',right:'<path d="m9.5 5 7 7-7 7"/>',
   search:'<circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/>',pin:'<path d="M12 21s7-6.2 7-11.5A7 7 0 0 0 5 9.500C5 14.800 12 21 12 21Z"/><circle cx="12" cy="9.500" r="2.300"/>',alert:'<path d="M12 4 2.500 20h19L12 4Z"/><path d="M12 10v4.500M12 17.200v.1"/>',edit:'<path d="m4 20 1-4L16.500 4.500l3 3L8 19l-4 1Z"/>'};
 const dkSvg=name=>`<svg class="dk-i" viewBox="0 0 24 24" aria-hidden="true">${dkIcon[name]}</svg>`;
 const dkToday=()=>dayOf(state.now);
@@ -72,7 +72,7 @@ const partStopOf=(o,s)=>orderParts(o).find(p=>s.seq>=p.first&&s.seq<=p.last&&(p.
 function dkMatches(r){const q=searchNorm(dkFind);if(!q)return true;const text=searchNorm([r.truck.plate,dkDriver(r.truck)?.name,dkTrailer(r.trailer)?.plate,...r.trips.flatMap(t=>[t.o.number,t.o.load_order,t.o.client_id?companyName(t.o.client_id):'',...dkEnds(t.o).flatMap(p=>[p?.city,p?.company])])].join(' '));return q.split(' ').every(w=>text.includes(w));}
 const dkChips=[['all','All tractors',()=>true],['free','Without a trip',r=>!r.trips.length],['road','On the road',r=>r.trips.some(t=>t.o.status==='In transit')],['done','Finished',r=>r.trips.length&&r.trips.every(t=>t.state==='done')],['bare','Without a trailer',r=>!r.trailer]];
 
-function dkWeek(){const start=weekStart(selectedDay);return `<div class="dk-week">${[0,1,2,3,4,5].map(i=>{const day=addDays(start,i),n=state.orders.filter(o=>o.status!=='Cancelled'&&dayOf(o.pickup_at)===day).length;
+function dkWeek(){const start=weekStart(selectedDay);return `<div class="dk-week">${[0,1,2,3,4,5,6].map(i=>{const day=addDays(start,i),n=state.orders.filter(o=>o.status!=='Cancelled'&&dayOf(o.pickup_at)===day).length;
   return `<button type="button" data-dk="day" data-day="${day}" class="${day===selectedDay?'on':''} ${day===dkToday()?'today':''}"><span>${formatDay(day).split(' ')[0].replace(',','')}</span><strong>${Number(day.slice(8))}</strong><small>${n?n+(n===1?' trip':' trips'):'–'}</small></button>`;}).join('')}</div>`;}
 function dkOpenHtml(){const list=dkOpen();if(!list.length||selectedDay>dkToday())return '';
   return `<section class="dk-open"><header>${dkSvg('alert')}<h2>${list.length===1?'1 trip is':list.length+' trips are'} not finished from earlier days</h2></header>${list.map(({o,s})=>{const [from,to]=dkEnds(o),v=liveVehicle(o),waiting=dkLoad(trailerAtStop(o,s.seq).id)?.waiting;
@@ -107,7 +107,7 @@ function dkNextHtml(){const at=dkNext.place&&dkPlace(dkNext.place),t=at&&dkNext.
 function dkNextFor(place,truck=null){dkNext={place:Number(place)||null,truck,local:DK_NEXT_SHOWN,long:DK_NEXT_SHOWN};render();}
 
 function dispatchView(){const all=dkRows(),test=dkChips.find(c=>c[0]===dkChip)[2],rows=all.filter(r=>test(r)&&dkMatches(r));
-  return `<div class="dk"><header class="dk-head"><div class="dk-date"><button type="button" class="dk-round" data-dk="shift" data-n="-1" aria-label="Previous day">${dkSvg('left')}</button><h1>${formatDay(selectedDay,true)}</h1><button type="button" class="dk-round" data-dk="shift" data-n="1" aria-label="Next day">${dkSvg('right')}</button>${selectedDay===dkToday()?'':'<button type="button" class="dk-btn" data-dk="day" data-day="'+dkToday()+'">Back to today</button>'}</div>
+  return `<div class="dk"><header class="dk-head"><div class="dk-date"><button type="button" class="dk-round" data-dk="shift" data-n="-1" aria-label="Previous day">${dkSvg('left')}</button><h1><button type="button" class="dk-pick-day" data-dk="pick-day" title="Choose a date">${formatDay(selectedDay,true)}${dkSvg('calendar')}</button><input id="dk-day" type="date" value="${selectedDay}" tabindex="-1" aria-label="Choose a date"></h1><button type="button" class="dk-round" data-dk="shift" data-n="1" aria-label="Next day">${dkSvg('right')}</button>${selectedDay===dkToday()?'':'<button type="button" class="dk-btn" data-dk="day" data-day="'+dkToday()+'">Back to today</button>'}</div>
     ${dkWeek()}</header>
   ${dkNextHtml()}
   ${dkOpenHtml()}
@@ -197,7 +197,8 @@ function dkLocate(id){const t=dkTrailer(id),base=homeBase();showModal(`Where is 
 
 // ---------------------------------------------------------------- Clicks, typing, dragging
 const dkActions={
-  shift:b=>{selectedDay=addDays(selectedDay,Number(b.dataset.n));if(new Date(selectedDay+'T12:00Z').getUTCDay()===0)selectedDay=addDays(selectedDay,Number(b.dataset.n));render();},
+  shift:b=>{selectedDay=addDays(selectedDay,Number(b.dataset.n));render();},
+  'pick-day':()=>{const i=$('#dk-day');try{i.showPicker();}catch{i.focus();}},
   day:b=>{selectedDay=b.dataset.day;render();},chip:b=>{dkChip=b.dataset.id;render();},trip:b=>dkTripCard(b.dataset.id),
   step:async b=>{const ok=await dkStep(b.dataset.id,b.dataset.seq,'',b.dataset.card);if(ok&&b.dataset.card)dkTripCard(b.dataset.id);},
   'step-day':async b=>{const i=$('#dk-step-day'),day=b.dataset.day||i.value;if(!day)throw new Error('Choose the day.');if(!b.dataset.day&&!i.checkValidity())throw new Error(day>dkToday()?'The day cannot be in the future.':'That is before the previous step of this trip.');
@@ -220,7 +221,7 @@ document.addEventListener('submit',async event=>{const f=event.target,id=f.getAt
   try{if(id==='dk-plan'){const r=await api('/api/plan-swap',{order_id:Number(f.dataset.id),location_id:f.elements.dk_plan_place.value,trailer_id:f.elements.dk_plan_trailer.value||null});await refresh();dkTripCard(f.dataset.id);dkSnack(r.message);}
     else if(id==='dk-move'){const o=state.orders.find(x=>x.id===Number(f.dataset.id));await dkMove(o,f.elements.dk_truck.value,f.elements.day.value);if(f.isConnected)$('#modal').close();}
     else{const r=await api('/api/trailer-place',{trailer_id:Number(f.dataset.id),location_id:f.elements.dk_place.value});$('#modal').close();await refresh();dkSnack(r.message);}}catch(error){dkSnack(error.message,{error:true});}},true);
-document.addEventListener('change',event=>{const i=event.target;if(i.name==='dk_next_place'){if((Number(i.value)||null)!==dkNext.place)setTimeout(()=>dkNextFor(i.value));return;}if(i.name==='dk_swap_truck'&&i.value){const t=dkTruck(i.value);dkSwap.truck=t.id;dkSwapFill();dkSwapPlace();setTimeout(dkDrawSwap);}
+document.addEventListener('change',event=>{const i=event.target;if(i.id==='dk-day'){if(i.value>='2020'&&i.value!==selectedDay){selectedDay=i.value;setTimeout(render);}return;}if(i.name==='dk_next_place'){if((Number(i.value)||null)!==dkNext.place)setTimeout(()=>dkNextFor(i.value));return;}if(i.name==='dk_swap_truck'&&i.value){const t=dkTruck(i.value);dkSwap.truck=t.id;dkSwapFill();dkSwapPlace();setTimeout(dkDrawSwap);}
   else if(i.name==='dk_swap_place'&&i.value){dkSwap.place=Number(i.value);setTimeout(dkDrawSwap);}else if(i.id==='dk-swap-day'&&i.value>dkToday())dkSwapWhen(i.value);});
 document.addEventListener('input',event=>{const i=event.target;if(i.id==='dk-swap-find'){dkSwap.find=i.value;$('.dk-picks').innerHTML=dkSwapList();return;}
   if(!['dk-find','dk-trailer-find'].includes(i.id))return;if(i.id==='dk-find')dkFind=i.value;else dkTrailerFind=i.value;clearTimeout(filterTimer);filterTimer=setTimeout(()=>{render();const el=$('#'+i.id);el?.focus();el?.setSelectionRange(el.value.length,el.value.length);},150);});
