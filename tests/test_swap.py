@@ -144,6 +144,83 @@ class SwapTests(unittest.TestCase):
             swap.plan_swap(db, {"order_id": planned, "remove": 1})
             self.assertIsNone(app.item(db, "orders", planned)["direct_km"])
 
+    def planned(self, day):
+        p = patch.object(swap, "now_utc", return_value=app.parse_time(day + "T07:00"))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def trailers(self, db, *trips):
+        return [app.item(db, "orders", trip)["trailer"] for trip in trips]
+
+    def test_a_swap_for_tomorrow_leaves_today_alone(self):
+        self.planned("2030-01-07")
+        with connect(self.path) as db:
+            swap.set_place(db, {"trailer_id": self.r[2], "location_id": self.base})
+            days = [self.order(db, 0, day) for day in ("2030-01-07", "2030-01-08", "2030-01-09")]
+        with connect(self.path) as db:
+            plan = swap.plan_hitch(db, {"truck_id": self.k[0], "mode": "swap", "trailer_id": self.r[2], "location_id": self.base, "day": "2030-01-08"})
+        with connect(self.path) as db:
+            self.assertEqual((self.has(db, 0), self.parked(db, 2)), (self.r[0], self.base))  # nothing moved
+            self.assertEqual(self.trailers(db, *days), ["R-0", "R-2", "R-2"])
+        with connect(self.path) as db:  # a swap made today changes only today: tomorrow has its own
+            now = swap.swap(db, {"truck_id": self.k[0], "mode": "swap", "trailer_id": self.r[3], "location_id": self.base})
+        with connect(self.path) as db:
+            self.assertEqual(self.trailers(db, *days), ["R-3", "R-2", "R-2"])
+            swap.undo(db, now)
+        with connect(self.path) as db:
+            self.assertEqual(self.trailers(db, *days), ["R-0", "R-2", "R-2"])
+            swap.plan_hitch(db, {"remove": plan["id"]})
+        with connect(self.path) as db:
+            self.assertEqual(self.trailers(db, *days), ["R-0"] * 3)
+            self.assertEqual(swap.plans(db), [])
+
+    def test_two_tractors_change_trailers_tomorrow(self):
+        self.planned("2030-01-07")
+        with connect(self.path) as db:
+            trips = [self.order(db, n, day) for n in (0, 1) for day in ("2030-01-07", "2030-01-08")]
+        with connect(self.path) as db:
+            swap.plan_hitch(db, {"truck_id": self.k[0], "mode": "swap", "trailer_id": self.r[1], "location_id": self.base, "day": "2030-01-08"})
+        with connect(self.path) as db:
+            self.assertEqual(self.trailers(db, *trips), ["R-0", "R-1", "R-1", "R-0"])
+            for data, words in (({"day": "2030-01-07"}, "after today"), ({"trailer_id": self.r[0]}, "already has"), ({"location_id": None}, "where")):
+                with self.assertRaisesRegex(ValueError, words):
+                    swap.plan_hitch(db, {"truck_id": self.k[0], "mode": "swap", "trailer_id": self.r[2], "location_id": self.base, "day": "2030-01-08", **data})
+
+    def test_the_planned_swap_is_made_on_its_day(self):
+        self.planned("2030-01-07")
+        with connect(self.path) as db:
+            for n in (2, 3):
+                swap.set_place(db, {"trailer_id": self.r[n], "location_id": self.base})
+            trips = [self.order(db, n, "2030-01-08") for n in (0, 1)]
+        for n in (0, 1):
+            with connect(self.path) as db:
+                swap.plan_hitch(db, {"truck_id": self.k[n], "mode": "swap", "trailer_id": self.r[n + 2], "location_id": self.base, "day": "2030-01-08"})
+        self.planned("2030-01-08")
+        with connect(self.path) as db:  # with the first loading: the old trailer stays at the base, not where it loads
+            swap.confirm(db, {"order_id": trips[0], "seq": 1, "done_at": "2030-01-08"})
+        with connect(self.path) as db:
+            self.assertEqual((self.has(db, 0), self.parked(db, 0), self.parked(db, 2)), (self.r[2], self.base, None))
+            made = swap.swap(db, {"truck_id": self.k[1], "mode": "swap", "trailer_id": self.r[3], "location_id": self.base})  # with the swap itself
+        with connect(self.path) as db:
+            self.assertEqual((self.has(db, 1), swap.plans(db)), (self.r[3], []))
+            swap.undo(db, made)
+        with connect(self.path) as db:
+            self.assertEqual((self.has(db, 1), [p["truck_id"] for p in swap.plans(db)]), (self.r[1], [self.k[1]]))
+
+    def test_a_waiting_load_is_planned_for_tomorrow(self):
+        self.planned("2030-01-07")
+        with connect(self.path) as db:
+            trip = self.order(db, 0, "2030-01-07", loaded=True)
+        with connect(self.path) as db:
+            swap.swap(db, {"truck_id": self.k[0], "mode": "leave", "location_id": self.base})
+        with connect(self.path) as db:
+            plan = swap.plan_hitch(db, {"truck_id": self.k[2], "mode": "take", "trailer_id": self.r[0], "day": "2030-01-08"})
+        with connect(self.path) as db:
+            self.assertEqual((app.order_stop_rows(db, trip)[1]["truck_id"], self.has(db, 2)), (self.k[2], None))
+            swap.plan_hitch(db, {"remove": plan["id"]})
+        with connect(self.path) as db:
+            self.assertIsNone(app.order_stop_rows(db, trip)[1]["truck_id"])
+
     def test_refusals_say_what_to_do(self):
         with connect(self.path) as db:
             for data, words in (({"mode": "leave", "truck_id": self.k[2]}, "no trailer to leave"), ({"mode": "take", "truck_id": self.k[0], "trailer_id": self.r[2]}, "still has"),

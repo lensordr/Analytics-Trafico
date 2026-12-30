@@ -292,7 +292,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.redirect(f"/s/{token}?l={lang}")
             try:
                 if not swap.driver_swap(db, order, next_stop):
-                    set_stop_status(db, {"order_id": order["id"], "seq": next_stop["seq"]})
+                    swap.confirm(db, {"order_id": order["id"], "seq": next_stop["seq"]})
             except ValueError as error:
                 return self.driver_get(token, error=str(error), lang=lang)
         # After a loading or unloading: the document photo first (then, after a loading, the optional DeCA form).
@@ -322,6 +322,7 @@ class Handler(BaseHTTPRequestHandler):
             state["link_opens"] = link_opens(db)
             state["eta_reports"] = eta_reports(db)
             state["swaps"] = swap.recent(db)
+            state["trailer_plans"] = swap.plans(db)
             state["load_requests"] = load_requests(db)
             state["stop_photos"] = photos.photo_list(db)
             state["card_order"] = [dict(row) for row in db.execute("SELECT * FROM card_order")]
@@ -858,9 +859,9 @@ class Handler(BaseHTTPRequestHandler):
                     order_cancelled(db,order["id"])
                     result = {"ok":True}
                 elif path == "/api/stop-status":
-                    result = set_stop_status(db,data)
+                    result = swap.confirm(db,data)
                 elif path == "/api/order-complete":
-                    result = complete_order(db,data)
+                    result = swap.confirm(db,data,complete_order)
                 elif path == "/api/billing":
                     result = {**billing.billing_state(db,data), **expenses.state(db)}
                 elif path == "/api/fleet-month":
@@ -943,6 +944,8 @@ class Handler(BaseHTTPRequestHandler):
                     result = swap.swap(db,data,self.auth.user(self.headers.get("Cookie")) or "")
                 elif path == "/api/plan-swap":
                     result = swap.plan_swap(db,data)
+                elif path == "/api/plan-hitch":
+                    result = swap.plan_hitch(db,data,self.auth.user(self.headers.get("Cookie")) or "")
                 elif path == "/api/swap-undo":
                     result = swap.undo(db,data)
                 elif path == "/api/trailer-place":

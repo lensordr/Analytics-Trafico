@@ -331,7 +331,7 @@ class _Rehearsal:
         head = sql.split(None, 3)
         if not sql.lstrip().upper().startswith(_LibsqlConnection._READ_ONLY):
             self.writes.append(_render(sql, tuple(parameters)))
-            if head[0].upper() == "INSERT" and head[2] in ("order_stops", "swaps"):
+            if head[0].upper() == "INSERT" and head[2] in ("order_stops", "swaps", "trailer_plans"):
                 # The later writes name this row by its id: it must be the same one there (else the whole batch is refused).
                 self.writes.append(f"UPDATE {head[2]} SET id={int(cursor.lastrowid)} WHERE id=last_insert_rowid()")
         return cursor
@@ -810,6 +810,9 @@ def initialize(target):
         # Trailer swaps made in one step, with what each one changed (swap.py: undo).
         db.execute("CREATE TABLE IF NOT EXISTS swaps (id INTEGER PRIMARY KEY, at TEXT NOT NULL, user TEXT NOT NULL DEFAULT '', "
                    "truck_id INTEGER NOT NULL, text TEXT NOT NULL, before TEXT NOT NULL, after TEXT NOT NULL, undone_at TEXT)")
+        # Swaps planned for a later day: from that day the tractor has this trailer (none: it only leaves its own).
+        db.execute("CREATE TABLE IF NOT EXISTS trailer_plans (id INTEGER PRIMARY KEY, day TEXT NOT NULL, truck_id INTEGER NOT NULL, "
+                   "trailer_id INTEGER, location_id INTEGER, user TEXT NOT NULL DEFAULT '')")
         db.execute("CREATE TABLE IF NOT EXISTS eta_reports (order_id INTEGER NOT NULL, seq INTEGER NOT NULL, "
                    "reported_at TEXT NOT NULL, delay TEXT NOT NULL, new_at TEXT NOT NULL, PRIMARY KEY (order_id, seq, reported_at))")
         # Client order form: a secret link per client (/c/<token>) and the transport requests sent from it.
