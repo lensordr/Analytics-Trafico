@@ -1049,9 +1049,9 @@ def create_carrier_invoice(db, data, user=""):
 
 
 MAX_RECTIFY_LINES = 20
-# MalcomTrans's rectificativas continue the numbering of the old program: in 2026 the first one made here is RV-49-2026.
-# A year not listed starts at 1.
-RECTIFY_FIRST = {"2026": 49}
+# A rectificativa's number is only the number (49, 50, 51...). MalcomTrans's continue the old program, whose last one was 48.
+# Without the year in it, the count goes on from one year to the next: no two rectificativas have the same number.
+RECTIFY_FIRST = 49
 
 
 def create_rectification(db, data, user=""):
@@ -1109,15 +1109,14 @@ def create_rectification(db, data, user=""):
     year, series = issue_day[:4], "R" + original["series"]
     # Numbered apart (a deleted one frees its number, like the invoices). Stored as a negative seq: the invoices'
     # own numbers (issuer, year, seq) are never touched.
-    used = {-row[0] for row in db.execute("SELECT seq FROM invoices WHERE issuer_id=? AND year=? AND seq<0",
-                                          (original["issuer_id"], year))}
+    used = {-row[0] for row in db.execute("SELECT seq FROM invoices WHERE issuer_id=? AND seq<0", (original["issuer_id"],))}
     own = db.execute("SELECT own FROM billing_issuers WHERE id=?", (original["issuer_id"],)).fetchone()
-    first = RECTIFY_FIRST.get(year, 1) if own and own[0] else 1
+    first = RECTIFY_FIRST if own and own[0] else 1
     seq = next(n for n in range(first, first + len(used) + 1) if n not in used)
     values = {key: original[key] for key in ("issuer_id", "month", "period", "client_id", "client", "truck_id", "plate",
                                              "iva_pct", "irpf_pct", "vat_type", "vat_note", "issuer_data", "client_data",
                                              "carrier_id")}
-    values.update(series=series, year=year, seq=-seq, number=invoice_number(series, seq, year), issue_date=issue_day,
+    values.update(series=series, year=year, seq=-seq, number=str(seq), issue_date=issue_day,
                   due_date=due_day, base=sign * size, iva=sign * iva, irpf=sign * irpf, total=total,
                   notes=text(data, "notes", False, 300), lines=json.dumps(printed), status="Issued",
                   created_at=stamp(datetime.now(UTC)), created_by=user, rectifies_id=original["id"], rectify_reason=reason)

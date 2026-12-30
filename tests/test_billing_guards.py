@@ -96,7 +96,7 @@ class BillingGuardTests(unittest.TestCase):
                                                          "lines": [{"concept": "Diferencia", "amount": "100.10"}], **extra})
             minus = rectify()
             row = billing._invoice(db, minus["id"])
-            self.assertEqual(minus["number"], f"R{untouched['series']}-1-2030")
+            self.assertEqual(minus["number"], "49")
             self.assertEqual((row["base"], row["iva"], row["total"]), (-100.10, -21.02, -121.12))
             self.assertEqual((row["rectifies_id"], row["client_data"]), (made["id"], untouched["client_data"]))
             self.assertEqual(billing._invoice(db, made["id"]), untouched)
@@ -110,7 +110,7 @@ class BillingGuardTests(unittest.TestCase):
             for words in (b"FACTURA RECTIFICATIVA", made["number"].encode(), b"Error en el peso", b"-121,12"):
                 self.assertIn(words, pdf)
             plus = rectify(kind="plus", lines=[{"concept": "Espera", "amount": 50}])
-            self.assertEqual(plus["number"], f"R{untouched['series']}-2-2030")
+            self.assertEqual(plus["number"], "50")
             self.assertEqual(billing._invoice(db, plus["id"])["total"], 60.5)
             for bad in ({"reason": " "}, {"kind": "x"}, {"lines": []}, {"lines": [{"concept": "", "amount": 5}]},
                         {"lines": [{"concept": "a", "amount": 0}]}, {"lines": [{"concept": "a", "amount": 1749.91}]},
@@ -123,18 +123,18 @@ class BillingGuardTests(unittest.TestCase):
             self.assertEqual(app.item(db, "orders", orders_[0])["invoice_id"], made["id"])  # its trips stay invoiced
             self.assertEqual(rectify()["number"], minus["number"])
 
-    def test_rectification_numbers_start_where_the_year_says(self):
-        with connect(self.database) as db, patch.object(billing, "today_iso", return_value="2030-02-10"), \
-                patch.dict(billing.RECTIFY_FIRST, {"2030": 49}):
+    def test_rectification_number_is_only_the_number(self):
+        with connect(self.database) as db, patch.object(billing, "today_iso", return_value="2030-02-10"):
             made = billing.create_invoice(db, {"order_ids": [self.order(db, "07")], "issue_date": "2030-01-31", "vat_type": "es21"})
-            series = billing._invoice(db, made["id"])["series"]
-            rectify = lambda: billing.create_rectification(db, {"invoice_id": made["id"], "kind": "plus", "reason": "Espera",
-                                                                "lines": [{"concept": "Espera", "amount": 10}]})
+            rectify = lambda day="2030-02-10": billing.create_rectification(db, {"invoice_id": made["id"], "kind": "plus", "reason": "Espera",
+                                                                "lines": [{"concept": "Espera", "amount": 10}],
+                                                                "issue_date": day})
             first, second = rectify(), rectify()
-            self.assertEqual((first["number"], second["number"]), (f"R{series}-49-2030", f"R{series}-50-2030"))
+            self.assertEqual((first["number"], second["number"]), ("49", "50"))
             billing.cancel_invoice(db, {"id": first["id"]})  # a deleted one frees its number
-            self.assertEqual(rectify()["number"], f"R{series}-49-2030")
-            self.assertEqual(rectify()["number"], f"R{series}-51-2030")
+            self.assertEqual(rectify()["number"], "49")
+            self.assertEqual(rectify()["number"], "51")
+            self.assertEqual(rectify("2031-01-08")["number"], "52")  # a new year does not start again
 
     def test_rate_zero_is_missing_price_and_cannot_be_invoiced(self):
         with connect(self.database) as db:
